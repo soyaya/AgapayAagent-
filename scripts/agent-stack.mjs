@@ -16,6 +16,7 @@ import { HederaDeFi } from '../server/hedera/defi.js';
 import { LocalHcs } from '../server/hedera/hcs.js';
 import { AgentPayments } from '../server/hedera/payments.js';
 import { AgentRuntime } from '../server/hedera/runtime.js';
+import { reviewDecision } from '../server/llm.js';
 import { startDataProvider } from '../server/providers/x402-data-provider.js';
 
 const U = (x, d = 6) => ethers.parseUnits(String(x), d);
@@ -77,7 +78,7 @@ export async function startAgentStack({ port = 0, dataDir, manualRuntime = false
   const srv = await startServer({
     port, dataDir, log, mode: 'demo', manualRuntime,
     agent: async ({ getApp, exclusive, save }) => {
-      runtime = new AgentRuntime({ getApp, exclusive, save, hcs, payments, dataProviderUrl: vendor.url, log, cycleMs: 60_000 });
+      runtime = new AgentRuntime({ getApp, exclusive, save, reviewer: process.env.ANTHROPIC_API_KEY ? reviewDecision : null, hcs, payments, dataProviderUrl: vendor.url, log, cycleMs: 60_000 });
       return { runtime, payments, hcs, economyHcs: hcs, demoBuyer: customer, info: { network: 'local-sim', simulated: true, vault: sim.vault.target, agent: sim.agent.address, payTo: sim.agent.address, x402: payments.network, hcsTopic: hcs.topicId } };
     },
   });

@@ -348,6 +348,7 @@ export function installTreasuryAgent(Engine) {
       const acc = this.find('accounts', d.accountId); const t = this.agentTreasury(d.accountId);
       d.execution = { status, txHash: txHash || null, error: error || null, at: iso(this.now), result: result || null, explorer: t.explorer && txHash ? `${t.explorer}/transaction/${txHash}` : null };
       const c = d.chosen; const ref = txHash || decisionId;
+      if (status === 'not_submitted') return d;
       if (status !== 'confirmed') {
         this.raiseException({ accountId: d.accountId, category: 'execution', severity: status === 'unknown' ? 'high' : 'medium', records: [], reason: `Agent ${c?.action} ${status}${error ? `: ${error}` : ''}`, recommendedAction: status === 'unknown' ? 'Reconcile against the chain before any retry' : 'Review the decision; nothing was posted to the ledger', dedupKey: `exec:${decisionId}` });
         return d;

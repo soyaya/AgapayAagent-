@@ -4,8 +4,8 @@ import { digest } from './hcs.js';
 import { stableJson } from '../../src/engine/treasury-agent.js';
 
 export class AgentRuntime {
-  constructor({ getApp, exclusive, save, hcs, economyHcs = null, payments = null, dataProviderUrl = null, log = () => {}, cycleMs = 60_000, hbarPriceUsd = () => 0.25 }) {
-    Object.assign(this, { getApp, exclusive, save, hcs, economyHcs: economyHcs || hcs, payments, dataProviderUrl, log, cycleMs, hbarPriceUsd });
+  constructor({ getApp, exclusive, save, hcs, economyHcs = null, payments = null, dataProviderUrl = null, log = () => {}, cycleMs = 60_000, hbarPriceUsd = () => 0.25, reviewer = null }) {
+    Object.assign(this, { getApp, exclusive, save, hcs, economyHcs: economyHcs || hcs, payments, dataProviderUrl, log, cycleMs, hbarPriceUsd, reviewer });
     this.defi = new Map(); this.lastCycle = new Map(); this.signal = null; this.busy = new Set();
   }
   get app() { return this.getApp(); }
@@ -65,7 +65,7 @@ export class AgentRuntime {
       const defi = this.defi.get(accountId); if (!defi) throw new Error('No agent treasury attached');
       const signal = await this.maybeBuyData();
       const snap = await this.sync(accountId);
-      let decision;
+      let decision; let planned;
       await this.exclusive(async () => {
         const eng = this.app.eng; const t = eng.agentTreasury(accountId);
         // A paid risk signal tightens deployment when markets are stressed (never loosens owner limits).
@@ -73,10 +73,22 @@ export class AgentRuntime {
         if (signal?.riskScore > 0.7) t.policy = { ...t.policy, defiAllocationBps: Math.floor(t.policy.defiAllocationBps / 2) };
         const plan = eng.planCycle(accountId, { ...snap, trigger, request, wallNow: Date.now() });
         t.policy = base;
+        planned = plan;
         if (signal) plan.dataSources.push({ name: `x402 market signal (risk ${signal.riskScore})`, ts: new Date(signal.at).toISOString(), paidTx: signal.tx });
-        decision = this.sys('recordDecision', plan);
-        await this.save();
       });
+      // AI review: choose among control-passing candidates only (never for explicit user requests).
+      if (this.reviewer && !request && planned.outcome !== 'stop') {
+        try {
+          const ai = await this.reviewer(planned);
+          if (ai) {
+            planned.ai = { model: ai.model, rationale: ai.rationale, choseIndex: ai.index };
+            if (ai.index === -1) { planned.outcome = 'no_action'; planned.chosen = null; planned.reasonSummary = `AI review chose to wait: ${ai.rationale}`; }
+            else if (ai.choice && !(ai.choice.action === planned.chosen?.action && JSON.stringify(ai.choice.params) === JSON.stringify(planned.chosen?.params))) { planned.chosen = { ...ai.choice }; planned.capability = ai.choice.capability; planned.expectedImpact = ai.choice.expectedImpact || null; planned.outcome = 'execute'; planned.reasonSummary = `${ai.choice.rationale} (AI review: ${ai.rationale})`; }
+            else if (ai.choice) planned.reasonSummary = `${planned.reasonSummary} (AI review: ${ai.rationale})`;
+          }
+        } catch (e) { this.log(`AI review unavailable: ${e.message}`); }
+      }
+      await this.exclusive(async () => { decision = this.sys('recordDecision', planned); await this.save(); });
       await this.anchor(decision, 'decision');
       if (decision.outcome === 'reject' && force && request) return this.forceOnChain(accountId, decision, request);
       if (decision.outcome !== 'execute') return this.view(decision.id);
@@ -102,7 +114,7 @@ export class AgentRuntime {
     const defi = this.defi.get(accountId);
     const r = await defi.forceSubmit(request.action, { ...request.params, minOut: request.params.minOut ?? 1, path: request.params.path }, { decisionId: decision.id, version: request.params.version ?? decision.mandateVersion ?? 0 });
     await this.exclusive(async () => {
-      this.sys('recordExecution', { decisionId: decision.id, status: r.status === 'confirmed' ? 'confirmed' : 'rejected_onchain', txHash: r.txHash, error: r.reason ? `vault contract: ${r.reason}` : 'reverted by the vault contract', result: null });
+      this.sys('recordExecution', { decisionId: decision.id, status: r.status === 'not_submitted' ? 'not_submitted' : 'rejected_onchain', txHash: r.txHash, error: r.status === 'not_submitted' ? r.note : r.reason ? `vault contract: ${r.reason}` : 'reverted by the vault contract', result: null });
       await this.save();
     });
     await this.anchor(this.view(decision.id), 'execution');

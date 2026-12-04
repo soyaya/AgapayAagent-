@@ -176,6 +176,9 @@ export class HederaDeFi {
   async forceSubmit(action, params, ctx) {
     const [fn, args] = this.callFor(action, params, ctx);
     let reason = null; try { await this.vault[fn].staticCall(...args); } catch (e) { reason = this.decodeError(e); }
+    // Only submit when the contract itself refuses: an action blocked solely by off-chain rules (e.g. reserves
+    // for obligations) is never pushed through by "force".
+    if (!reason) return { status: 'not_submitted', txHash: null, url: null, reason: null, note: 'blocked by an off-chain rule the vault does not enforce; not submitted' };
     const data = this.vaultIface.encodeFunctionData(fn, args);
     let tx;
     try { tx = await this.agentSigner.sendTransaction({ to: this.vaultAddress, data, gasLimit: 400_000n }); } catch (e) {

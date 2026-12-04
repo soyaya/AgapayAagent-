@@ -1,7 +1,7 @@
 {
   "name": "agapay",
   "version": "1.0.0",
-  "description": "Agapay — AI-powered financial operating system (Phase 1: Financial Foundation)",
+  "description": "Agapay — Autonomous Treasury Agent on Hedera: mandate-bounded DeFi (SaucerSwap, Bonzo), HCS-anchored decisions, x402 agent economy",
   "type": "module",
   "scripts": {
     "start": "node server/server.js",
@@ -23,12 +23,13 @@
     "zk:setup": "node zk/setup.mjs",
     "live:local": "node scripts/live-stack.mjs",
     "deploy": "node scripts/deploy.mjs",
-    "test:all": "npm run check && npm test && npm run contracts:test && npm run test:zk && npm run test:live && npm run build:standalone && npm run test:e2e && npm run test:e2e:live && npm run test:e2e:agent",
+    "test:all": "npm run check && npm test && npm run contracts:test && npm run test:zk && npm run test:live && npm run test:agent && npm run build:standalone && npm run test:e2e && npm run test:e2e:live && npm run test:e2e:agent",
     "testnet": "node scripts/testnet.mjs",
     "testnet:smoke": "node scripts/testnet-smoke.mjs",
     "agent:local": "node scripts/agent-stack.mjs",
     "agent:testnet": "node scripts/agent-testnet.mjs",
-    "test:e2e:agent": "node --test --test-concurrency=1 test/e2e/agent-ui.e2e.test.js"
+    "test:e2e:agent": "node --test --test-concurrency=1 test/e2e/agent-ui.e2e.test.js",
+    "test:agent": "node --test test/agent/*.test.js"
   },
   "engines": {
     "node": ">=20"

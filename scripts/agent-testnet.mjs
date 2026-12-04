@@ -22,6 +22,7 @@ import { HederaDeFi } from '../server/hedera/defi.js';
 import { HederaHcs } from '../server/hedera/hcs.js';
 import { AgentPayments } from '../server/hedera/payments.js';
 import { AgentRuntime } from '../server/hedera/runtime.js';
+import { reviewDecision } from '../server/llm.js';
 import { startServer } from '../server/server.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -86,7 +87,7 @@ export async function startAgentTestnet({ port = 3000, env = process.env } = {})
   const srv = await startServer({
     port, mode: 'demo', log, env: { ...env, AGAPAY_DEMO: '1' },
     agent: async ({ getApp, exclusive, save }) => {
-      runtime = new AgentRuntime({ getApp, exclusive, save, hcs, economyHcs, payments, dataProviderUrl: cfg.dataProviderUrl, log, cycleMs: Number(env.AGENT_CYCLE_MS || 5 * 60_000) });
+      runtime = new AgentRuntime({ getApp, exclusive, save, reviewer: process.env.ANTHROPIC_API_KEY ? reviewDecision : null, hcs, economyHcs, payments, dataProviderUrl: cfg.dataProviderUrl, log, cycleMs: Number(env.AGENT_CYCLE_MS || 5 * 60_000) });
       return { runtime, payments, hcs, economyHcs, info: { network: 'hedera-testnet', simulated: false, vault: vaultAddress, agent: cfg.agentAccountId, payTo: cfg.agentAccountId, x402: payments?.network || null, hcsTopic: hcs.topicId, economyTopic: economyHcs.topicId, explorer: cfg.explorer } };
     },
   });
