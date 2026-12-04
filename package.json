@@ -19,7 +19,15 @@
   },
   "license": "UNLICENSED",
   "devDependencies": {
+    "@nomicfoundation/hardhat-chai-matchers": "^2.1.2",
+    "@nomicfoundation/hardhat-ethers": "^3.1.4",
+    "@nomicfoundation/hardhat-network-helpers": "^1.1.2",
+    "@openzeppelin/contracts": "^5.1.0",
+    "chai": "^4.5.0",
     "esbuild": "^0.24.2",
-    "playwright-core": "^1.63.0"
+    "ethers": "^6.17.0",
+    "hardhat": "^2.30.0",
+    "playwright-core": "^1.63.0",
+    "solc": "^0.8.24"
   }
 }
