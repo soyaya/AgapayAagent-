@@ -129,6 +129,22 @@ describe('verified execution → ledger (§23, §129)', () => {
   });
 });
 
+describe('obligations (§32)', () => {
+  test('the agent pays a due obligation to its approved beneficiary; recurring ones create the next instance (OBL-002)', () => {
+    const w = world();
+    w.app.dispatchSystem('reconcileAgentTreasury', { accountId: w.acc.id, chain: w.chain(), evidence: { block: 1 } });
+    const o = w.obligation(1_000, 0, { beneficiaryAddress: '0x' + 'e'.repeat(40), recurrence: 'monthly' });
+    const d = w.eng.planCycle(w.acc.id, w.ctx());
+    assert.equal(d.chosen.action, 'pay_obligation'); assert.equal(d.chosen.params.obligationId, o.id);
+    const rec = w.app.dispatchSystem('recordDecision', d).result;
+    w.app.dispatchSystem('recordExecution', { decisionId: rec.id, status: 'confirmed', txHash: '0xpay' });
+    const all = w.eng.s.obligations.filter((x) => x.parentId === o.id || x.id === o.id);
+    assert.equal(all.length, 2); assert.equal(all[0].status, 'paid'); assert.equal(all[0].settlementTx, '0xpay');
+    assert.equal(all[1].status, 'open'); assert.equal(all[1].instance, 2);
+    assert.equal(all[1].dueDate, new Date(Date.UTC(2027, 0, 4)).toISOString().slice(0, 10));
+  });
+});
+
 describe('mandates (§64–65)', () => {
   test('only the owner proposes; the agent can never change its mandate; versions are kept', () => {
     const w = world();

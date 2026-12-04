@@ -282,7 +282,7 @@ export function installTreasuryAgent(Engine) {
       ck('mandate version', !ap || ap.version === m.version, `engine v${ap?.version ?? '-'} = chain v${m.version ?? '-'}`);
       const allowed = ap?.terms?.approvedActions || ACTIONS;
       ck('action permission', allowed.includes(c.action) && (c.action !== 'borrow' || m.borrowEnabled), c.action === 'borrow' && !m.borrowEnabled ? 'borrowing is not enabled in the mandate' : allowed.includes(c.action) ? `${c.action} permitted` : `${c.action} is not an approved action`);
-      const syms = [c.params.token, c.params.from, c.params.to].filter(Boolean);
+      const syms = (c.action === 'swap' ? [c.params.from, c.params.to] : [c.params.token]).filter(Boolean);
       const unapproved = syms.filter((s) => !ctx.chain.tokens[s]?.limits?.approved);
       ck('asset & network', unapproved.length === 0, unapproved.length ? `${unapproved.join(', ')} not approved on-chain` : `${syms.join('→')} on ${t.network}`);
       const proto = c.action === 'swap' ? 'saucerswap' : ['supply', 'withdraw_supply', 'borrow', 'repay'].includes(c.action) ? 'bonzo' : 'counterparty';
@@ -395,7 +395,17 @@ export function installTreasuryAgent(Engine) {
           const sym = c.params.token;
           post(`Paid obligation ${c.params.obligationId}`, sym, [{ gl: gl('external_out', sym, 'expense', `Payments made (${sym})`).id, debit: c.params.amount, credit: 0 }, { gl: op(sym).id, debit: 0, credit: c.params.amount }]);
           const o = this.s.obligations.find((x) => x.id === c.params.obligationId);
-          if (o) { o.paid = (o.paid || 0) + c.params.amount; if (o.paid >= o.amount) { o.status = 'paid'; o.paidAt = iso(this.now); } }
+          if (o) {
+            o.paid = (o.paid || 0) + c.params.amount;
+            if (o.paid >= o.amount) {
+              o.status = 'paid'; o.paidAt = iso(this.now); o.settlementTx = txHash || null;
+              if (o.recurrence) { // OBL-002: recurring obligations create identifiable instances
+                const d = new Date(`${o.dueDate}T00:00:00Z`);
+                if (o.recurrence === 'weekly') d.setUTCDate(d.getUTCDate() + 7); else d.setUTCMonth(d.getUTCMonth() + (o.recurrence === 'quarterly' ? 3 : 1));
+                this.s.obligations.push({ ...o, id: this.id('obl'), paid: 0, status: 'open', paidAt: null, settlementTx: null, dueDate: d.toISOString().slice(0, 10), parentId: o.parentId || o.id, instance: (o.instance || 1) + 1, createdAt: iso(this.now) });
+              }
+            }
+          }
           break;
         }
         default: break;

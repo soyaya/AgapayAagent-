@@ -1,79 +1,160 @@
-# Agapay — Financial Operating System (Phase 1: Financial Foundation)
+# Agapay — Autonomous Treasury Agent on Hedera
 
-A working implementation of the Agapay PRD's Phase 1. It covers accounts and organisations with roles, a double-entry ledger, protected vaults with the golden rules, budgets and priority allocation, the transaction engine with the Financial Control Layer and approvals, and the AI agent layer (Orchestrator, Budget, Payment, Bookkeeping, Treasury, Lending eligibility, Monitoring).
+> **Tell Agapay what your money needs to achieve. Your agent manages it within your rules.**
+> The agent has autonomy over execution; the owner keeps authority over objectives, permissions and boundaries.
+
+Agapay is an autonomous treasury agent for businesses and individuals. You record what your money must do: pay suppliers on Friday, keep December payroll locked, hold a reserve. The agent then works within those rules:
+- It monitors your Hedera treasury and forecasts liquidity for 7, 30, 60 and 90 days.
+- It works out how much surplus is truly free.
+- It evaluates **SaucerSwap** and **Bonzo Finance**, and acts: swaps, supplies, withdraws, borrows and repays, and pays obligations. Every action goes through a smart contract that enforces the owner's mandate on-chain.
+
+Every decision, executed or rejected, is anchored to the **Hedera Consensus Service**. The agent also runs its own business. From its own Hedera account it sells treasury intelligence over **x402**, buys the market data it needs, pays its own network fees, and publishes its revenue and cost ledger to HCS.
+
+**Hackathon tracks:** Hedera *Smartest DeFi Agent* (primary) and *Most Profitable Agent* (secondary). See [DEMO.md](DEMO.md) for the 5-minute walkthrough and [SPEC_COVERAGE.md](SPEC_COVERAGE.md) for requirement traceability.
+
+---
+
+## What makes the agent smart (and safe)
+
+| | |
+|---|---|
+| **Treasury-aware DeFi.** | Decisions start from obligations, not yields. The agent reserves every obligation due within the horizon and keeps an operating reserve. It never touches protected vault funds. Only the remainder, the *eligible operating surplus* (§22), is ever deployed. |
+| **Cheapest way to cover a shortfall.** | If an obligation is short within 7 days, it costs each option and picks the cheapest. It can withdraw from Bonzo (forgone yield), swap surplus on SaucerSwap (fee plus price impact against the oracle), or borrow on Bonzo (APR × days, only if the mandate allows it and the health factor stays above the floor). |
+| **Liquidation guardian.** | When the health factor nears the mandate's floor, the agent only de-risks: it repays or unwinds before anything else. |
+| **Yield with exits.** | It supplies only above a minimum APY, inside per-transaction, daily and exposure caps. The market must hold at least 3× the ticket in idle liquidity so the money can come back. |
+| **Pays for its own information.** | Before deciding, it buys a market-risk signal over x402 within a budget set by the owner. In stressed markets it halves its DeFi allocation. |
+| **AI reviews, deterministic code decides limits.** | Claude (optional) picks among options that **already passed every control**, or decides to wait, and explains why. It cannot invent actions, change amounts or bypass a check (§60). Balances, interest, LTV, health factor, slippage and authorisation are all deterministic code. |
+| **Two independent walls.** | The off-chain Financial Control Layer runs the 15-step §63 sequence. Then the on-chain **AgapayMandateVault** enforces the critical rules again: mandate version and expiry, approved tokens and protocols, per-transaction and daily caps, oracle-bounded slippage, health-factor floor, LTV ceiling, emergency pause, and protected funds that can never become collateral. A refused action can be pushed on-chain to *prove* the contract refuses it (a reverted transaction on HashScan). |
 
 ## Run it
 
-```bash
-node server/server.js          # Node 18+, no npm install needed to run
-# open http://localhost:3000
+Requirements: Node 20+.
 
-npm install                    # dev tools for tests and builds (playwright-core, esbuild)
-npm test                       # unit + PRD acceptance + HTTP integration (239 tests)
-npm run test:e2e               # browser end-to-end (16 tests; needs Chromium: npx playwright-core install chromium)
-npm run verify                 # everything: syntax check, all tests, standalone build, E2E
+```bash
+npm install
+
+# 1) Local simulation: everything in one command, clearly labelled SIMULATED in the app
+npm run agent:local            # → http://localhost:3200 · pick the account "Hedera Treasury"
+
+# 2) Hedera testnet: real transactions, HashScan evidence
+cp .env.example .env           # then set the values below (test-only keys!)
+HEDERA_NETWORK=testnet \
+HEDERA_AGENT_ACCOUNT_ID=0.0.xxxxx HEDERA_AGENT_PRIVATE_KEY=0x… \
+HEDERA_OWNER_PRIVATE_KEY=0x… \
+npm run agent:testnet          # deploys the vault (first run), creates HCS topics, starts the app
 ```
 
-See **QA_REPORT.md** for test coverage and the defects found and fixed.
-Set `AGAPAY_DEMO=0` to disable demo controls (time travel, simulated providers, reset) on a shared server.
+What the testnet runner does:
+1. Deploys an `AgapayMandateVault` for the owner, naming the agent's EVM address. It associates USDC, WHBAR and SAUCE, and signs mandate v1 with small testnet caps.
+2. Creates two HCS topics, one for decisions and one for the economic ledger, and associates the agent's account with USDC.
+3. Connects x402 through the public Hedera facilitator (`https://x402.org/facilitator`).
+4. Starts the app with the treasury attached. Fund the vault with testnet USDC or WHBAR, then go to **AI Agent → Activate**.
 
-The server has no runtime dependencies. State is saved to `data/agapay.json`. Delete that file, or use **Settings → Reset demo data**, to reseed.
+Get free testnet accounts at [portal.hedera.com](https://portal.hedera.com). **Never use keys that hold real funds.** Owner-key custody by the server is a testnet demo convenience only; mainnet is refused.
 
-Optional extras:
-- `ANTHROPIC_API_KEY=… node server/server.js` lets Claude interpret free-form chat requests. Claude only classifies the request into a fixed intent. The deterministic Orchestrator then executes it under the same controls, and Claude never gets signing or execution authority.
-- `npm i -D esbuild && npm run build:standalone` builds `dist/agapay-standalone.html`, the whole app running in the browser with no server.
-
-## Try these flows
-
-| Flow (PRD §22) | How |
+| Optional | |
 |---|---|
-| C/F: deposit and automatic allocation | **Add funds**, then watch it go from pending to settled, post to the ledger and allocate by priority (Budgets → Allocation history) |
-| D: supplier payment with approval | Approve the Payment Agent's ₦1.2m flour payment in **Approvals** (it's above the ₦500k threshold) |
-| E: vaults and the golden rules | **Vaults → Withdraw** from Emergency fund is refused before the unlock date and amount. **Edit rules** only allows tightening |
-| I: failed payment | Pay *Kano Grains* (fails permanently) or *Aba Packaging* (times out, then **Retry safely** succeeds with no double debit) |
-| J: treasury | Dashboard / Treasury recommendations → **Apply** |
-| RBAC | Switch **Acting as** to Bisi (procurement: every payment needs approval) or Chidi (accountant: can reconcile, can't pay) |
-| Time | **+1 / +7 / +30 days** runs settlements, vault auto-funding, unlock checks, monitoring and agents |
-| Reconciliation | Ledger → **Simulate unidentified bank credit**, then **Reconcile now** to raise an exception |
-| AI chat | "Pay Eko Beverages 200k", "Can we afford ₦2m of stock?", "Why did this payment fail?" |
+| `ANTHROPIC_API_KEY` | Claude reviews each decision and understands free-form chat. |
+| `AGENT_DATA_PROVIDER_URL` | An external x402 data vendor on Hedera that the agent pays for its risk signal. |
+| `AGENT_BUILDER_ACCOUNTS=0.0.a,0.0.b` | Your own accounts. Their payments are reported as *builder* revenue, never as external revenue. |
+| `BONZO_LENDING_POOL`, `BONZO_ORACLE`, `SAUCERSWAP_ROUTER`, `SAUCERSWAP_QUOTER` | Override protocol addresses. The SaucerSwap testnet IDs come from SaucerSwap's docs. The Bonzo testnet addresses must be verified before a live run (OD-005). The agent checks markets at runtime and refuses cleanly if a market is inactive. |
+
+## Using it
+
+- **Dashboard:** total value, available, protected, deployed and debt, each labelled with its classification (§21). Also agent status, recent decisions and alerts.
+- **Treasury:** balances by classification, eligible surplus with its formula and inputs, the 7/30/60/90-day forecast, and obligations with on-chain beneficiaries.
+- **Vaults:** purpose-locked commitments held in the contract, released by date, amount or both. Nobody can release them early.
+- **Opportunities:** live Bonzo markets and SaucerSwap QuoterV2 quotes against the oracle, positions with health factor and LTV, and the last evaluation with every candidate and why it passed or was blocked.
+- **AI Agent:** activate, pause, emergency suspend (on-chain) and revoke. Edit the mandate (each change is a new on-chain version). Ask the agent to act. Browse every decision with its control checks, data sources, AI rationale, transaction and HCS anchors.
+- **Activity & Reports:** the agent's x402 services, revenue, expenses and net, runway and pricing mode, revenue allocation (§54), the HCS-anchored economic ledger, reconciliation runs, and CSV/JSON exports.
+- **Chat:** "Review my treasury", "Supply 1,000 USDC to Bonzo", "Swap 500 USDC to WHBAR at 5% slippage", "Can you put the payroll vault into Bonzo?" (answer: no, and why).
+
+Buy the agent's service as any x402 client would:
+```js
+// HTTP 402 → pay (Hedera exact scheme, USDC) → report. With @x402/fetch:
+const res = await fetchWithPayment('http://localhost:3000/api/x402/services/treasury-health-report?target=0xYourAccountEvmAddress');
+```
 
 ## Architecture
 
 ```
-src/engine/money.js    integer base-unit money (no floats), NGN/KES/GHS/USD/EUR/USDC
-src/engine/engine.js   financial core: identity & RBAC, ledger, vaults, allocation,
-                       transaction engine, control layer, approvals, mandates, schedules
-src/engine/agents.js   Budget, Payment, Bookkeeping, Treasury, Lending, Monitoring, Orchestrator
-src/engine/api.js      command/query façade (atomic commands with rollback), view model, demo seed
-server/server.js       HTTP JSON API + static UI, serialised writes, atomic file persistence
-server/llm.js          optional Claude intent routing (classification only)
-public/                vanilla-JS UI (dashboard, vaults, budgets, payments, invoices & suppliers,
-                       treasury, approvals, agents, ledger & reconciliation, exceptions & audit, settings, AI chat)
-test/unit, acceptance, integration, e2e   255 automated tests (see QA_REPORT.md)
+Browser (vanilla JS)  ─►  HTTP API (server/server.js, server/hedera/routes.js)
+                           │
+                           ├─ Financial Orchestrator runtime (server/hedera/runtime.js)
+                           │    Monitor → Detect → Analyze → Decide → Validate → Execute|Reject → Verify → Record → Report
+                           │    ├─ buys inputs over x402 (server/hedera/payments.js) within the agent's budget
+                           │    ├─ optional Claude decision review (server/llm.js) — choose-only
+                           │    └─ anchors every decision + execution to HCS (server/hedera/hcs.js)
+                           │
+                           ├─ Engine (src/engine) — deterministic, no I/O, also runs in the browser
+                           │    treasury-agent.js  surplus, forecast, planner, §63 control layer, ledger mirroring, reconciliation
+                           │    economy.js         services, verified payments, purchases, adaptive pricing, revenue allocation
+                           │    engine.js / live.js / memory.js  ledger, RBAC, obligations, vaults, audit, AI memory (§61)
+                           │
+                           └─ Hedera adapter (server/hedera/defi.js) — JSON-RPC relay (hashio)
+                                reads: vault, Bonzo getReserveData / aTokens / oracle, SaucerSwap QuoterV2
+                                writes: ONLY AgapayMandateVault agent functions (simulate → submit → confirm → verify event)
+
+On-chain (contracts/hedera/AgapayMandateVault.sol, one per treasury, owned by the customer)
+   owner: versioned mandate, token limits, counterparties, purpose-locked vaults, pause, revoke, exit Bonzo
+   agent: swapExactInput (SaucerSwap V2) · supply / withdrawSupply / borrow / repay (Bonzo) · pay (approved counterparty)
 ```
 
-Principles carried over from the PRD (§27):
-- Every posted movement is a balanced journal entry. Asset accounts can never go negative.
-- External money is credited only after provider or chain confirmation; pending funds are tracked separately.
-- Allocation (an earmark) and transfer (a ledger movement) are different operations.
-- Vault release checks run inside the engine. No API takes an "override" flag, and agents and admins can't bypass them.
-- Agents act only through the same commands as humans, under owner-set mandates. They cannot approve, edit mandates or loosen vaults, and they are suspended after 3 failures.
-- Idempotency keys on every transaction; safe retries; refunds are new linked entries.
+**How the agent decides.** Each cycle, triggered by a schedule, an event or a user, runs these steps:
+1. Read the chain and markets.
+2. Reconcile the ledger with on-chain balances.
+3. Compute eligible surplus with its stored inputs.
+4. Generate candidates by priority: (1) guardian, (2) pay due obligations, (3) cover 7-day shortfalls at least cost, (4) repay idle debt, (5) deploy surplus for yield.
+5. Run the §63 checks on every candidate.
+6. Let the optional AI review choose among the ones that passed.
+7. Record a §59 decision and anchor its SHA-256 to HCS.
+8. Execute through the vault: re-quote, simulate, submit, confirm, verify the vault event.
+9. Post to the double-entry ledger and anchor the execution result.
 
-## What is simulated in this build
+An unknown transaction result is reconciled before any retry (§70).
 
-| Real-world piece | Here |
-|---|---|
-| PostgreSQL | JSON snapshot store behind a single state object (schema mirrors PRD §6.2 entities) |
-| Payment provider / bank, KYC/KYB, sanctions | Deterministic simulators (account numbers ending `0000` fail, ending `9999` time out once) |
-| Arbitrum / USDC / smart contracts | USDC is a separate 6-decimal asset with simulated 12-confirmation settlement; vault rules are enforced off-chain by the engine |
-| Auth | "Acting as" user switcher (demo only; no passwords) |
+**Economic model.** The agent is a business with its own Hedera account:
+- **Revenue:** paid reports over x402 (USDC). A *Treasury Health Report* is $0.25 and a *DeFi Opportunity Scan* is $0.10. Each is computed from live on-chain data and delivered only after verified settlement.
+- **Costs:** market data bought over x402, and network fees for its own transactions.
+- **Adaptive pricing:** the agent watches its runway. Below 7 days it enters *conserve* mode: prices ×1.5 and half the data budget. Above 60 days it enters *growth* mode: prices ×0.8.
+- **Revenue allocation (§54):** reserve, then approved expenses, then expected data, then fees, then surplus.
+- **Separation:** customer treasury deposits are never revenue. Payments from the builder's own wallets are reported separately. The agent cannot raise its own budget.
+- **Publication:** the ledger is published to HCS in batches.
 
-## Next steps toward production (PRD §25–28)
+## Tests
 
-1. Move persistence to PostgreSQL. Each `s.<collection>` maps to a table; wrap each command in a DB transaction instead of snapshot rollback.
-2. Port the engine into NestJS modules (the engine has no I/O, so it moves across almost unchanged). Add BullMQ workers for settlement, schedules and agents.
-3. Integrate real providers (bank or PSP, on/off-ramp, KYC/KYB, AML) behind the existing `providerOutcome` / `settleExternal` seam.
-4. Write the Solidity vault contracts (Vault Factory/Manager, Access and Emergency controllers) so the golden rules are enforced on-chain as well.
-5. Add real authentication (sessions, MFA) and per-tenant row-level security.
-6. Phase 2–3: invoices and receivables, payroll, the lending marketplace and yield, building on the existing lending-eligibility and treasury agents.
+```bash
+npm run test:all     # ~410 automated tests: syntax, unit, acceptance, HTTP, Postgres, contracts (incl. exploits & fuzzing),
+                     # ZK circuits, live EVM/Paycrest stack, agent acceptance (§130), and three browser suites
+```
+
+| Suite | Tests | What |
+|---|---|---|
+| `test/unit` | 238 | Engine, ledger, vaults, control layer, memory, screening, **treasury agent planner + controls + ledger mirroring + economy** |
+| `test/acceptance`, `test/integration` | 31 + 4 | PRD acceptance, HTTP API, PostgreSQL store |
+| `test/contracts` | 62 | Treasury, lending pool, **AgapayMandateVault** (17), exploit PoCs (incl. H-01/H-02), invariant fuzzing |
+| `test/zk` | 12 | Groth16 circuits and on-chain verifiers |
+| `test/live` | 16 | Real local EVM + Paycrest sandbox end to end |
+| `test/agent` | 11 | **§130 acceptance workflow** through the API: execute, reject off- and on-chain, earn, buy, reconcile, suspend, revoke, re-mandate |
+| `test/e2e` | 17 + 9 + 8 | Chromium: fiat demo, live EVM UI, **agent UI** |
+
+See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for the smart-contract vulnerability research: every finding was exploited first, then fixed.
+
+## Repository map
+
+```
+contracts/hedera/AgapayMandateVault.sol   on-chain guardrails for the agent (Hedera EVM)
+contracts/hedera/mocks/                   SaucerSwap V2 / Bonzo (Aave v2) / EIP-3009 USDC stand-ins with the real ABIs
+server/hedera/                            config, HCS, DeFi adapter, x402 payments, runtime, paid services, routes
+src/engine/treasury-agent.js, economy.js  agent decision engine and agent economy
+scripts/agent-stack.mjs                   local simulated stack   ·   scripts/agent-testnet.mjs  Hedera testnet runner
+public/agent-ui.js                        the six agent workspaces
+```
+
+Release 2 features from the earlier PRD also remain available in other accounts: fiat flows with Paycrest on/off-ramp, budgets, payroll, receivables, lending, ZK proofs and the compliance console.
+
+## Honest status
+
+- **Hedera testnet:** the runner and adapters are written against the documented interfaces: the SaucerSwap V2 testnet IDs, the Hedera JSON-RPC relay, `@hashgraph/sdk` HCS, and `@x402/hedera`. They have **not yet run against testnet from this build environment**, because outbound network access to Hedera was blocked here. The full flow runs locally with stand-ins that expose the same ABIs, and those runs are labelled SIMULATED in the UI. Run `npm run agent:testnet` to produce real HashScan evidence.
+- **Bonzo testnet:** DefiLlama shows Bonzo's TVL down about 95% this month. The agent reads market state live and will not deploy into an inactive or illiquid market.
+- **External revenue** must come from real counterparties: other teams' agents or users calling the x402 endpoint. The builder's own wallets are excluded automatically.

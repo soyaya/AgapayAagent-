@@ -186,7 +186,9 @@ describe('E2E LIVE UI: onboarding → wallet → Paycrest payout → on-chain va
     await page.click('[data-form=zkProve] button');
     await page.waitForSelector('#zkOut', { timeout: 90000 });
     const proof = await page.inputValue('#zkOut');
-    assert.ok(!proof.includes('3348'), 'exact balance not in the proof');
+    // The exact balance (≈3,348 USDC) must not be disclosed: it is not among the public signals.
+    const pub = JSON.stringify(JSON.parse(proof).publicSignals || JSON.parse(proof).proof?.publicSignals || []);
+    assert.ok(!/"334[0-9]{7}"/.test(pub) && !/"3348(\.\d+)?"/.test(pub), 'exact balance not in the public signals');
     await page.fill('[data-form=zkVerify] [name=proof]', proof);
     await page.click('[data-form=zkVerify] button');
     await page.waitForSelector('text=on-chain verifier contract');
