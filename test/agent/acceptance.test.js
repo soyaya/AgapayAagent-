@@ -50,6 +50,14 @@ describe('AGENT ACCEPTANCE (§130): treasury → vault → obligation → mandat
     const e = (await call('GET', '/api/economy')).json.result;
     assert.ok(e.summary.revenue > 0); assert.equal(e.payments[0].delivered, true);
   });
+  test('12b: the same service sells over the Machine Payments Protocol (MPP) as a second payment adapter', async () => {
+    const unpaid = await fetch(`${s.url}/api/mpp/services/treasury-health-report?target=${s.sim.vault.target}`);
+    assert.equal(unpaid.status, 402); assert.match(unpaid.headers.get('www-authenticate'), /^Payment /);
+    const r = await s.mppCustomer.buy(`${s.url}/api/mpp/services/treasury-health-report?target=${s.sim.vault.target}`);
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(r.receipt); assert.equal(r.body.result.receipt.protocol, 'mpp');
+    const e = (await call('GET', '/api/economy')).json.result;
+    assert.ok(e.payments.some((p) => /^mpp:/.test(p.network) && p.delivered && p.payer.toLowerCase() === s.sim.customer.address.toLowerCase()));
+  });
   test('13: the agent buys an external input over x402 within its budget', async () => {
     const before = s.vendor.served(); s.runtime.signal = null; await s.runtime.maybeBuyData();
     const e = (await call('GET', '/api/economy')).json.result;
@@ -86,5 +94,27 @@ describe('AGENT ACCEPTANCE (§130): treasury → vault → obligation → mandat
     const bisi = s.app().state.users[2].id;
     const r2 = await fetch(`${s.url}/api/agent/owner`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-agapay': '1', 'x-user-id': bisi }, body: JSON.stringify({ accountId: acc, op: 'pause' }) });
     assert.equal(r2.status, 403);
+  });
+});
+
+describe('AGENT IDENTITY: ERC-8004 + HCS-14', { timeout: 200000 }, () => {
+  let s;
+  before(async () => { s = await startAgentStack({ manualRuntime: true }); });
+  after(async () => { await s?.stop(); });
+  test('registration file, on-chain ERC-8004 entry owned by the agent, HCS-14 UAID anchored', async () => {
+    const doc = await (await fetch(`${s.url}/.well-known/agent-registration.json`)).json();
+    assert.equal(doc.type, 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1');
+    assert.equal(doc.x402Support, true);
+    assert.ok(doc.services.some((x) => x.protocol === 'x402' && /treasury-health-report/.test(x.endpoint)));
+    const id = (await (await fetch(`${s.url}/api/agent/identity`)).json()).result;
+    assert.match(id.uaid, /^uaid:aid:/);
+    const { parseHcs14Did } = await import('@hashgraphonline/standards-sdk');
+    assert.equal(parseHcs14Did(id.uaid).method, 'aid');
+    const { ethers } = await import('ethers'); const { loadArtifact } = await import('../../server/chain.js');
+    const R = new ethers.Contract(id.registry, loadArtifact('AgentIdentityRegistry').abi, s.node.provider);
+    assert.equal((await R.ownerOf(id.agentId)).toLowerCase(), s.sim.agent.address.toLowerCase());
+    assert.equal(await R.tokenURI(id.agentId), `${s.url}/.well-known/agent-registration.json`);
+    assert.equal(doc.registrations[0].agentId, id.agentId);
+    assert.ok(id.anchor.sequenceNumber >= 1);
   });
 });

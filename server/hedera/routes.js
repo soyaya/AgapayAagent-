@@ -7,7 +7,13 @@ import { toUnits } from '../../src/engine/money.js';
 export async function handleAgentRoutes(ctx) {
   const { req, res, url, send, readBody, currentUser, requireCsrf, HttpError, exclusive, save, agent } = ctx;
   const p = url.pathname;
-  if (!p.startsWith('/api/agent') && !p.startsWith('/api/x402') && p !== '/api/economy' && p !== '/api/hcs') return false;
+  if (p === '/.well-known/agent-registration.json' && agent?.identity) {
+    const app0 = ctx.getApp(); const id = agent.identity;
+    const doc = (await import('./identity.js')).registrationDocument({ ...id, baseUrl: id.baseUrl || `http://${req.headers.host}`, services: app0.eng.economyView().services });
+    return send(res, 200, doc);
+  }
+  if (p === '/api/agent/identity' && agent?.identity) return send(res, 200, { ok: true, result: agent.identity });
+  if (!p.startsWith('/api/agent') && !p.startsWith('/api/x402') && !p.startsWith('/api/mpp') && p !== '/api/economy' && p !== '/api/hcs') return false;
   const app = ctx.getApp(); const eng = app.eng;
   if (!agent?.runtime) throw new HttpError(503, 'AGENT', 'The treasury agent is not configured on this server');
   const { runtime, payments, hcs, economyHcs } = agent;
@@ -40,6 +46,24 @@ export async function handleAgentRoutes(ctx) {
     await exclusive(async () => { app.dispatchSystem('economyServiceDelivered', { paymentId: payment.id, outputHash }); await save(); });
     res.setHeader('PAYMENT-RESPONSE', st.header);
     return send(res, 200, { ok: true, result: { ...report, receipt: { paymentId: payment.id, transaction: st.transaction, url: payments.txUrl(st.transaction), amount: st.amount, asset: payments.asset, network: st.network, outputHash } } });
+  }
+
+  // ------------------------------------------------------------ MPP: same services over the Machine Payments Protocol
+  const mm = /^\/api\/mpp\/services\/([a-z0-9-]+)$/.exec(p);
+  if (mm && req.method === 'GET') {
+    if (!agent.mpp) throw new HttpError(503, 'PAYMENTS', 'MPP is not configured on this network');
+    let svc; try { svc = eng.priceFor(mm[1]); } catch (e) { throw mapErr(e); }
+    const target = url.searchParams.get('target');
+    if (!/^0x[0-9a-fA-F]{40}$/.test(target || '')) throw new HttpError(422, 'VALIDATION', 'Pass ?target=<EVM address> to analyse');
+    const { sendFetchResponse } = await import('./mpp.js');
+    const g = await agent.mpp.gate(req, { amount: svc.price, description: `${svc.name} for ${target}` });
+    if (!g.paid) { await sendFetchResponse(res, g.response); return true; }
+    let payment;
+    await exclusive(async () => { const r = app.dispatchSystem('economyPaymentVerified', { serviceId: svc.id, payer: String(g.payer || 'unknown'), asset: 'USDC', amount: g.amount, usd: g.amount / 1e6, txId: g.reference, network: `mpp:eip155:${agent.mpp.chainId}`, request: { target, protocol: 'mpp' } }); if (!r.ok) throw new HttpError(422, r.error.code, r.error.message); payment = r.result; await save(); });
+    const report = await treasuryHealthReport(firstDefi(), target);
+    await exclusive(async () => { app.dispatchSystem('economyServiceDelivered', { paymentId: payment.id, outputHash: digest(report) }); await save(); });
+    await sendFetchResponse(res, g.wrap({ ok: true, result: { ...report, receipt: { paymentId: payment.id, protocol: 'mpp', transaction: g.reference, amount: g.amount } } }));
+    return true;
   }
 
   // ------------------------------------------------------------ demo customer (local simulation only)

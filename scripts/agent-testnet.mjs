@@ -24,6 +24,7 @@ import { AgentPayments } from '../server/hedera/payments.js';
 import { AgentRuntime } from '../server/hedera/runtime.js';
 import { reviewDecision } from '../server/llm.js';
 import { startServer } from '../server/server.js';
+import { computeUaid, registerAgentIdentity } from '../server/hedera/identity.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith('--') ? [...acc, [a.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : true]] : acc), []));
@@ -83,18 +84,34 @@ export async function startAgentTestnet({ port = 3000, env = process.env } = {})
   catch (e) { log(`x402 unavailable (${e.message}); the agent economy is disabled until the facilitator is reachable`); }
 
   const defi = new HederaDeFi({ provider, agentSigner: agent, ownerSigner: owner, vault: vaultAddress, tokens, protocols, feeTiers: cfg.saucerswap.feeTiers, simulated: false, explorer: cfg.explorer, network: 'hedera-testnet', log });
-  let runtime;
+  let runtime; const identity = {};
   const srv = await startServer({
     port, mode: 'demo', log, env: { ...env, AGAPAY_DEMO: '1' },
     agent: async ({ getApp, exclusive, save }) => {
       runtime = new AgentRuntime({ getApp, exclusive, save, reviewer: process.env.ANTHROPIC_API_KEY ? reviewDecision : null, hcs, economyHcs, payments, dataProviderUrl: cfg.dataProviderUrl, log, cycleMs: Number(env.AGENT_CYCLE_MS || 5 * 60_000) });
-      return { runtime, payments, hcs, economyHcs, info: { network: 'hedera-testnet', simulated: false, vault: vaultAddress, agent: cfg.agentAccountId, payTo: cfg.agentAccountId, x402: payments?.network || null, hcsTopic: hcs.topicId, economyTopic: economyHcs.topicId, explorer: cfg.explorer } };
+      return { runtime, payments, hcs, economyHcs, identity, info: { network: 'hedera-testnet', simulated: false, vault: vaultAddress, agent: cfg.agentAccountId, payTo: cfg.agentAccountId, x402: payments?.network || null, hcsTopic: hcs.topicId, economyTopic: economyHcs.topicId, explorer: cfg.explorer } };
     },
   });
   const app = srv.app;
   let acc = app.state.accounts.find((a) => a.name === 'Hedera Treasury');
   if (!acc) acc = app.eng.createAccount({ ownerType: 'org', ownerId: app.state.organizations[0].id, name: 'Hedera Treasury', baseCurrency: 'USDC', assets: ['USDC', 'WHBAR', 'SAUCE'] });
   app.dispatchSystem('registerAgentAccount', { network: 'hedera-testnet', accountId: cfg.agentAccountId, evmAddress: agent.address, explorer: cfg.explorer, simulated: false, builderAccounts: String(env.AGENT_BUILDER_ACCOUNTS || '').split(',').map((x) => x.trim()).filter(Boolean).concat([owner.address]), providers: cfg.dataProviderUrl ? [{ id: 'market-signal', name: 'External x402 data provider', url: cfg.dataProviderUrl, priceUsd: 0.01 }] : [] });
+  // ERC-8004 identity on Hedera (registry deployed once and reused) + HCS-14 UAID published to HCS.
+  try {
+    let registry = env.AGENT_IDENTITY_REGISTRY || JSON.parse(fs.readFileSync(stateFile, 'utf8')).identityRegistry;
+    if (!registry) {
+      const art = loadArtifact('AgentIdentityRegistry');
+      const c = await new ethers.ContractFactory(art.abi, art.bytecode, agent).deploy({ gasLimit: 3_000_000 }); await c.waitForDeployment(); registry = c.target;
+      fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, 'utf8')), identityRegistry: registry }, null, 2));
+      log(`ERC-8004 identity registry deployed ${cfg.explorer}/contract/${registry}`);
+    }
+    const baseUrl = env.PUBLIC_BASE_URL || `http://localhost:${srv.port}`;
+    const agentId = await registerAgentIdentity({ signer: agent, registry, agentURI: `${baseUrl}/.well-known/agent-registration.json`, log });
+    Object.assign(identity, { baseUrl, network: 'hedera-testnet', caip2: cfg.caip2, payTo: cfg.agentAccountId, agentId: Number(agentId), registry, chainId: cfg.chainId, hcsTopic: hcs.topicId, economyTopic: economyHcs.topicId, simulated: false });
+    identity.uaid = await computeUaid({ network: 'hedera-testnet', nativeId: `hedera:testnet:${cfg.agentAccountId}` });
+    identity.anchor = await hcs.publish({ t: 'agapay.identity', v: 1, uaid: identity.uaid, erc8004: `eip155:${cfg.chainId}:${registry}:${agentId}`, payTo: cfg.agentAccountId });
+    log(`agent identity: ${identity.uaid}`);
+  } catch (e) { log(`identity registration skipped: ${e.message}`); }
   await runtime.attach(acc.id, defi, { owner: owner.address, agent: agent.address, protocols: { saucerswap: protocols.router, bonzo: protocols.pool, oracle: protocols.oracle } });
   log(`\nAgapay on Hedera testnet → http://localhost:${srv.port}\n  Vault      ${cfg.explorer}/contract/${vaultAddress}\n  Decisions  ${cfg.explorer}/topic/${hcs.topicId}\n  Economy    ${cfg.explorer}/topic/${economyHcs.topicId}\n  Agent      ${cfg.explorer}/account/${cfg.agentAccountId}\n  Sell:      GET http://localhost:${srv.port}/api/x402/services/treasury-health-report?target=0x…  (x402, USDC on Hedera)\n  Fund the vault with testnet USDC / WHBAR (send to ${vaultAddress}), then open the app → account “Hedera Treasury” → AI Agent → Activate.`);
   return { srv, runtime, defi, hcs, economyHcs, payments, accountId: acc.id };

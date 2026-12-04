@@ -69,6 +69,13 @@ Get free testnet accounts at [portal.hedera.com](https://portal.hedera.com). **N
 - **Activity & Reports:** the agent's x402 services, revenue, expenses and net, runway and pricing mode, revenue allocation (§54), the HCS-anchored economic ledger, reconciliation runs, and CSV/JSON exports.
 - **Chat:** "Review my treasury", "Supply 1,000 USDC to Bonzo", "Swap 500 USDC to WHBAR at 5% slippage", "Can you put the payroll vault into Bonzo?" (answer: no, and why).
 
+**Identity and discovery.**
+- The agent holds an **ERC-8004** identity, an ERC-721 entry in an Identity Registry. Its registration file is served at `/.well-known/agent-registration.json` and lists the x402 services, the payTo account and the HCS topics.
+- It also has an **HCS-14 Universal Agent ID**, computed with the Hashgraph Online standards SDK and published to HCS.
+- On Ethereum Sepolia the reference registry `0x8004A818BFB912233c491871b3d84c89A494BD9e` accepts the same `register(agentURI, metadata)` call.
+
+**Two payment protocols behind one interface.** x402 at `/api/x402/services/:id` works on Hedera and EVM. MPP (Machine Payments Protocol, `mppx` SDK) at `/api/mpp/services/:id` works on EVM networks with EIP-3009 USDC.
+
 Buy the agent's service as any x402 client would:
 ```js
 // HTTP 402 → pay (Hedera exact scheme, USDC) → report. With @x402/fetch:
@@ -131,11 +138,11 @@ npm run test:all     # ~410 automated tests: syntax, unit, acceptance, HTTP, Pos
 | Suite | Tests | What |
 |---|---|---|
 | `test/unit` | 238 | Engine, ledger, vaults, control layer, memory, screening, **treasury agent planner + controls + ledger mirroring + economy** |
-| `test/acceptance`, `test/integration` | 31 + 4 | PRD acceptance, HTTP API, PostgreSQL store |
-| `test/contracts` | 62 | Treasury, lending pool, **AgapayMandateVault** (17), exploit PoCs (incl. H-01/H-02), invariant fuzzing |
+| `test/acceptance`, `test/integration` | 31 + 6 | PRD acceptance, HTTP API, PostgreSQL store, **relational schema, migrations and ledger-immutability triggers** |
+| `test/contracts` | 63 | Treasury, lending pool, **AgapayMandateVault** (17), exploit PoCs (incl. H-01/H-02), invariant fuzzing |
 | `test/zk` | 12 | Groth16 circuits and on-chain verifiers |
 | `test/live` | 16 | Real local EVM + Paycrest sandbox end to end |
-| `test/agent` | 11 | **§130 acceptance workflow** through the API: execute, reject off- and on-chain, earn, buy, reconcile, suspend, revoke, re-mandate |
+| `test/agent` | 13 | **§130 acceptance workflow**, MPP, ERC-8004 + HCS-14 identity, through the API: execute, reject off- and on-chain, earn, buy, reconcile, suspend, revoke, re-mandate |
 | `test/e2e` | 17 + 9 + 8 | Chromium: fiat demo, live EVM UI, **agent UI** |
 
 See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for the smart-contract vulnerability research: every finding was exploited first, then fixed.

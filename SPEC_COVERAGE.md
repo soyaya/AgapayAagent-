@@ -12,7 +12,7 @@ Legend: ✅ implemented and tested · 🟡 partial (see note) · ⛔ not done. "
 | Spending and risk limits, mandate enforcement | ✅ | Off-chain §63 checks plus on-chain `AgapayMandateVault`. T: `mandate.test.cjs` (17), `mandate-exploits.test.cjs` |
 | Unauthorised action rejected | ✅ | Control-layer rejection plus an on-chain revert, with the tx hash recorded. T: agent acceptance #11, agent UI e2e |
 | HCS decision audit | ✅ | Every decision and execution anchored (SHA-256 of the full record). `server/hedera/hcs.js` |
-| Agent identity (HCS-14 / ERC-8004) | ⛔ | Not implemented (bonus criterion) |
+| Agent identity (HCS-14 / ERC-8004) | ✅ | ERC-8004 Identity Registry entry owned by the agent (`AgentIdentityRegistry.sol`; on Sepolia the reference registry `0x8004A818…` takes the same calls). Registration file at `/.well-known/agent-registration.json`. HCS-14 UAID from the Hashgraph Online SDK, published to HCS. T: `identity.test.cjs`, agent acceptance (identity) |
 | x402 payment | ✅ | Official `@x402/*` SDK: Hedera exact scheme on testnet, EVM exact scheme locally. T: agent acceptance #12–13 |
 | Agent-owned account, external customer payment, paid input, delivered service | ✅ / 🟡 | Implemented and verified locally. **Real external customers must be found by the team (OD-008).** Builder wallets are excluded automatically. |
 | Verifiable revenue and expense ledger, HashScan evidence | ✅ / 🟡 | Economic ledger with tx ids, published to HCS. HashScan links appear when running on testnet. |
@@ -38,7 +38,7 @@ Legend: ✅ implemented and tested · 🟡 partial (see note) · ⛔ not done. "
 | Execution policy and stop conditions | §42–43 | ✅ | Full mandate-based execution. Stops on expiry, revocation, pause, stale data, inactive protocol, failed simulation, slippage, health factor and critical security alerts. |
 | DeFi performance reporting | §44 | 🟡 | Realised yield and interest on the ledger; positions, health factor and LTV. No unrealised P&L time series. |
 | Agent economy | §45–54 | ✅ | Services, verified payments, delivery after settlement, purchases with approval and budget checks, network fees, separation from customer funds, allocation order, adaptive pricing |
-| MPP adapter | §52 | ⛔ | x402 only (one payment interface, so MPP would plug in behind it) |
+| MPP adapter | §52 | ✅ | `server/hedera/mpp.js` uses the official `mppx` SDK, EVM charge with EIP-3009 settlement, at `/api/mpp/services/:id`. Hedera HTS USDC lacks EIP-3009, so on Hedera the agent sells over x402. T: agent acceptance #12b |
 | Orchestrator, triggers, lifecycle, decision record | §55–59 | ✅ | Schedule, user and event triggers (sync on tick). The §59 fields are all stored. |
 | AI vs deterministic split | §60 | ✅ | The model only interprets and chooses; all maths and authorisation is deterministic |
 | Agent memory | §61 | ✅ | Working, episodic, semantic and procedural memory with provenance, expiry, correction and deletion; never authoritative |
@@ -48,7 +48,7 @@ Legend: ✅ implemented and tested · 🟡 partial (see note) · ⛔ not done. "
 | Transaction engine | TXN-001…012, §70 | ✅ | Unique ids, idempotent recording, simulation before submit, unknown results reconciled before retry, failures visible as exceptions |
 | UI areas and states | §71–79 | ✅ / 🟡 | Six areas, explicit financial status language, simulated banner. Loading, empty and error states exist; there are no dedicated WebSocket live updates (polling). |
 | API | §80–90 | 🟡 | A REST surface exists (`/api/agent/*`, `/api/x402/*`, `/api/economy`, `/api/hcs`) but is not versioned under `/api/v1`, and the error format lacks `retryable` and `requestId`. |
-| Database | §91–95 | 🟡 | A PostgreSQL store exists (JSONB per entity, advisory-lock writer). No relational schema or migrations per §92; no Redis/BullMQ. |
+| Database | §91–95 | ✅ / 🟡 | Versioned up/down SQL migrations (`server/db/migrations`). The relational §92 tables are projected in the same transaction as every save. Money is NUMERIC(38,0) base units. Unique transaction ids and per-account idempotency, indexed hashes and foreign keys. **Ledger immutability and per-journal balance are enforced by triggers.** No Redis/BullMQ (single-process writer). T: `postgres.test.js` (6) |
 | Stack | §97 | 🟡 | Modular monolith in plain Node and vanilla JS instead of NestJS/Next.js (the engine has no I/O and ports directly) |
 | Security | §115–119 | ✅ / 🟡 | See SECURITY_AUDIT.md. Owner-key custody in the testnet runner is a demo convenience. |
 | Testing | §128–130 | ✅ | §129 rule tests and §130 acceptance workflow, automated |

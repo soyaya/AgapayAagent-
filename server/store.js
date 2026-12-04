@@ -4,6 +4,8 @@
 // lock guarantees a single writer process (the engine is an in-memory state machine).
 import fs from 'node:fs';
 import path from 'node:path';
+import { migrate } from './db/migrate.js';
+import { project } from './db/projection.js';
 
 const LOCK_KEY = 727272;
 // Canonical JSON (sorted keys) so change detection is independent of JSONB's key reordering.
@@ -45,6 +47,10 @@ export class PgStore {
       CREATE INDEX IF NOT EXISTS agapay_entities_account ON agapay_entities ((data->>'accountId'));
       CREATE TABLE IF NOT EXISTS agapay_schema (version int PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
       INSERT INTO agapay_schema (version) VALUES (1) ON CONFLICT DO NOTHING;`);
+    // Relational schema (§92) via versioned migrations; kept in sync with every save (same transaction).
+    this.migrations = await migrate(this.lockClient, { log: this.log });
+    const j = await this.lockClient.query('SELECT id FROM journal_entries');
+    this.cursor = { journal: new Set(j.rows.map((r) => r.id)) };
   }
   async load() {
     const meta = await this.lockClient.query('SELECT key, value FROM agapay_meta');
@@ -91,7 +97,10 @@ export class PgStore {
       }
       for (const [k, json] of metas) await c.query('INSERT INTO agapay_meta (key, value, updated_at) VALUES ($1, $2::jsonb, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()', [k, json]);
       for (const [col, id] of deletes) await (col === 'meta' ? c.query('DELETE FROM agapay_meta WHERE key = $1', [id]) : c.query('DELETE FROM agapay_entities WHERE collection = $1 AND id = $2', [col, id]));
+      const pending = { journal: new Set(this.cursor.journal) };
+      await project(c, state, pending);
       await c.query('COMMIT');
+      this.cursor = pending;
     } catch (e) {
       await c.query('ROLLBACK').catch(() => {});
       this.last.clear(); // force a full rewrite next time; the in-memory state stays authoritative

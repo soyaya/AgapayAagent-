@@ -1,0 +1,1 @@
+DROP TABLE IF EXISTS agent_memory_records, audit_logs, notifications, exceptions, input_purchases, customer_payments, agent_economic_entries, agent_decisions, agent_mandates, ledger_entries, journal_entries, ledger_accounts, transactions, obligations, onchain_vaults, vaults, assets, treasuries, financial_accounts, organization_members, organizations, users CASCADE;

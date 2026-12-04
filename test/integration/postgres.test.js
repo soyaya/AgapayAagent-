@@ -68,3 +68,42 @@ describe('PostgreSQL store', { timeout: 120000 }, () => {
     await srv.close();
   });
 });
+
+describe('PostgreSQL relational schema (§91–95)', { timeout: 180000 }, () => {
+  let pg; let c;
+  before(async () => { pg = await startPostgres(); const { default: m } = await import('pg'); c = new m.Client({ connectionString: pg.url }); await c.connect(); });
+  after(async () => { await c?.end(); pg?.stop(); });
+
+  test('migrations apply in order, are recorded, and roll back cleanly', async () => {
+    const { migrate, rollback } = await import('../../server/db/migrate.js');
+    assert.deepEqual(await migrate(c), ['001_core', '002_ledger_immutable']);
+    assert.deepEqual(await migrate(c), [], 'idempotent');
+    assert.equal(await rollback(c), '002_ledger_immutable');
+    assert.equal(await rollback(c), '001_core');
+    assert.equal((await c.query("SELECT to_regclass('ledger_entries') AS t")).rows[0].t, null);
+  });
+  test('every save projects into constrained relational tables; ledger is immutable and balanced', async () => {
+    const s = new PgStore({ databaseUrl: pg.url, log: () => {} }); await s.init();
+    const app = seedDemo(Date.UTC(2026, 11, 4, 9));
+    try {
+      await s.save(app.state);
+      const count = async (t) => Number((await c.query(`SELECT count(*) FROM ${t}`)).rows[0].count);
+      assert.equal(await count('financial_accounts'), app.state.accounts.length);
+      assert.equal(await count('journal_entries'), app.state.journal.length);
+      assert.equal(await count('ledger_entries'), app.state.journal.reduce((n, j) => n + j.lines.length, 0));
+      const bal = (await c.query('SELECT sum(debit) AS d, sum(credit) AS cr FROM ledger_entries')).rows[0];
+      assert.equal(bal.d, bal.cr, 'debits equal credits in SQL');
+      await assert.rejects(c.query('UPDATE ledger_entries SET debit = debit + 1'), /immutable/);
+      await assert.rejects(c.query('DELETE FROM journal_entries'), /immutable/);
+      await assert.rejects(c.query("BEGIN; INSERT INTO journal_entries VALUES ('je_x', $1, null, 'bad', 'NGN', now()); INSERT INTO ledger_entries VALUES ('je_x', 0, $2, 5, 0); COMMIT;".replace('$1', `'${app.state.accounts[0].id}'`).replace('$2', `'${app.state.ledgerAccounts[0].id}'`)), /does not balance/);
+      await c.query('ROLLBACK').catch(() => {});
+      // incremental: a new payment adds rows; amounts are exact integers
+      const ada = app.state.users[0].id; const org = app.state.accounts.find((a) => a.ownerType === 'org').id;
+      app.dispatch(ada, 'deposit', { accountId: org, asset: 'NGN', amount: 123456789 }); app.eng.processProvider();
+      await s.save(app.state);
+      assert.equal(await count('journal_entries'), app.state.journal.length);
+      assert.equal((await c.query("SELECT amount::text FROM transactions WHERE amount = 123456789")).rows[0].amount, '123456789');
+      await assert.rejects(c.query(`INSERT INTO transactions (id, account_id, type, asset, amount, status, idempotency_key) SELECT 'dup', account_id, type, asset, amount, status, idempotency_key FROM transactions WHERE idempotency_key IS NOT NULL LIMIT 1`), /duplicate key/);
+    } finally { await s.close(); }
+  });
+});
