@@ -24,10 +24,14 @@
     "@nomicfoundation/hardhat-network-helpers": "^1.1.2",
     "@openzeppelin/contracts": "^5.1.0",
     "chai": "^4.5.0",
+    "circom2": "^0.2.22",
+    "circomlib": "^2.0.5",
+    "circomlibjs": "^0.1.7",
     "esbuild": "^0.24.2",
     "ethers": "^6.17.0",
     "hardhat": "^2.30.0",
     "playwright-core": "^1.63.0",
+    "snarkjs": "^0.7.5",
     "solc": "^0.8.24"
   }
 }

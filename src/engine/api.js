@@ -1,5 +1,12 @@
 // Command/query façade shared by the HTTP server and the standalone browser build.
 import { Engine, DomainError, emptyState, AGENTS, ROLE_PERMISSIONS, describeTxn, iso } from './engine.js';
+import { installLive } from './live.js';
+
+installLive(Engine);
+// Fields only the server may set (after verifying evidence). Stripped from every user payload.
+const SERVER_ONLY_FIELDS = ['resolvedName', 'encrypted', 'bvnLast4', 'ninLast4', 'bvn', 'nin', 'passwordHash', 'platformAdmin', 'verifiedName'];
+const SYSTEM_COMMANDS = ['walletVerified', 'chainEvent', 'paycrestEvent', 'offrampOrderCreated', 'payoutSubmitted', 'outboxUpdate', 'setFxRate', 'onrampOrderCreated', 'outboxFailed'];
+const publicUser = (u) => { if (!u) return u; const { passwordHash, kycSubmission, ...rest } = u; return { ...rest, kycSubmitted: !!kycSubmission }; };
 import * as agents from './agents.js';
 import { format, toUnits, fromUnits, ASSETS, MoneyError, assertAmount } from './money.js';
 
@@ -85,16 +92,35 @@ export function createApp(state) {
       eng.audit(a, acc.id, 'settings.update', 'ok', JSON.stringify(p));
       return acc.settings;
     },
+    // --- onboarding, identity, organization
+    createOrg: (a, p) => eng.createOrg(a, p),
+    inviteMember: (a, p) => eng.inviteMember(a, p),
+    removeMember: (a, p) => eng.removeMember(a, p),
+    submitKyc: (a, p) => eng.submitKyc(a, p),
+    submitKyb: (a, p) => eng.submitKyb(a, p),
+    reviewIdentity: (a, p) => eng.reviewIdentity(a, p),
+    createDepartment: (a, p) => eng.createDepartment(a, p),
+    // --- receivables & payroll
+    addCustomer: (a, p) => eng.addCustomer(a, p),
+    createInvoice: (a, p) => eng.createInvoice(a, p),
+    recordInvoicePayment: (a, p) => eng.recordInvoicePayment(a, p),
+    voidInvoice: (a, p) => eng.voidInvoice(a, p),
+    createPayrollRun: (a, p) => eng.createPayrollRun(a, p),
+    // --- on-chain & Paycrest
+    prepareChainVault: (a, p) => eng.prepareChainVault(a, p),
+    requestOnramp: (a, p) => eng.requestOnramp(a, p),
     markRead: (a, p) => { eng.requireAccess(a, p.accountId, 'view'); eng.s.notifications.filter((n) => n.accountId === p.accountId).forEach((n) => { n.read = true; }); return true; },
   };
 
-  function dispatch(userId, command, payload = {}) {
+  function dispatch(userId, command, payload = {}, trusted = {}) {
     const fn = commands[command];
-    if (!fn) return { ok: false, error: { code: 'UNKNOWN_COMMAND', message: `Unknown command ${command}` } };
+    if (!fn || SYSTEM_COMMANDS.includes(command)) return { ok: false, error: { code: 'UNKNOWN_COMMAND', message: `Unknown command ${command}` } };
+    const clean = { ...(payload || {}) };
+    for (const k of SERVER_ONLY_FIELDS) delete clean[k];
     const snapshot = JSON.stringify(eng.s);
     try {
       const actor = actorFor(userId);
-      const result = fn(actor, payload);
+      const result = fn(actor, { ...clean, ...trusted });
       return { ok: true, result: JSON.parse(JSON.stringify(result ?? null)) };
     } catch (e) {
       // Atomic commands: any domain error rolls back every partial change.
@@ -107,9 +133,38 @@ export function createApp(state) {
     }
   }
 
+  /** Server-internal channel for verified evidence (chain events, webhooks, worker results). Not exposed over HTTP. */
+  function dispatchSystem(command, payload = {}) {
+    if (!SYSTEM_COMMANDS.includes(command)) return { ok: false, error: { code: 'UNKNOWN_COMMAND', message: command } };
+    const snapshot = JSON.stringify(eng.s);
+    try { return { ok: true, result: JSON.parse(JSON.stringify(eng[command]({ type: 'system', id: 'server' }, payload) ?? null)) }; } catch (e) {
+      eng.s = JSON.parse(snapshot);
+      return { ok: false, error: { code: e.code || 'INTERNAL', message: e.message } };
+    }
+  }
+  function register(p) {
+    const snapshot = JSON.stringify(eng.s);
+    try { const r = eng.registerUser(p); return { ok: true, result: { user: publicUser(r.user), accountId: r.account.id } }; } catch (e) {
+      eng.s = JSON.parse(snapshot);
+      return { ok: false, error: { code: e.code || 'INTERNAL', message: e.message } };
+    }
+  }
   function me(userId) {
     const u = eng.s.users.find((x) => x.id === userId);
-    return { user: u, accounts: eng.accessibleAccounts(userId), users: eng.s.users, today: eng.today };
+    const orgs = eng.s.memberships.filter((m) => m.userId === userId).map((m) => { const o = eng.s.organizations.find((x) => x.id === m.orgId); return { id: o.id, name: o.name, role: m.role, kyb: o.kyb }; });
+    const demo = !eng.s.platform || eng.s.platform.mode !== 'live';
+    return { user: publicUser(u), accounts: eng.accessibleAccounts(userId).map((a) => ({ id: a.id, name: a.name, ownerType: a.ownerType, role: a.role, settlement: a.settlement || 'simulated' })), orgs, users: demo ? eng.s.users.map(publicUser) : [], today: eng.today, platform: eng.s.platform || { mode: 'demo' } };
+  }
+  function adminView(userId) {
+    const u = eng.s.users.find((x) => x.id === userId);
+    if (!u?.platformAdmin) throw new DomainError('FORBIDDEN', 'Platform compliance access required');
+    return {
+      pendingKyc: eng.s.users.filter((x) => x.kyc === 'pending_review').map((x) => ({ id: x.id, name: x.name, email: x.email, submission: { ...x.kycSubmission, encrypted: undefined } })),
+      pendingKyb: eng.s.organizations.filter((o) => o.kyb === 'pending_review').map((o) => ({ id: o.id, name: o.name, submission: o.kybSubmission })),
+      stats: { users: eng.s.users.length, organizations: eng.s.organizations.length, accounts: eng.s.accounts.length, transactions: eng.s.transactions.length, openExceptions: eng.s.exceptions.filter((e) => e.status === 'open').length },
+      outbox: (eng.s.outbox || []).filter((o) => o.status !== 'done').slice(-50),
+      solvency: eng.s.platform?.solvency || null, snapshot: eng.s.platform?.snapshot || null,
+    };
   }
 
   function view(userId, accountId) {
@@ -134,7 +189,7 @@ export function createApp(state) {
     return {
       today: eng.today, account: acc, role, permissions: perms, org,
       verified: eng.isVerified(acc),
-      members: org ? eng.s.memberships.filter((m) => m.orgId === org.id).map((m) => ({ ...m, user: eng.s.users.find((u) => u.id === m.userId) })) : [],
+      members: org ? eng.s.memberships.filter((m) => m.orgId === org.id).map((m) => ({ ...m, user: publicUser(eng.s.users.find((u) => u.id === m.userId)) })) : [],
       balances,
       vaults: eng.s.vaults.filter(mine).map((v) => eng.vaultView(v)),
       obligations: eng.s.obligations.filter(mine).map((o) => eng.obligationView(o)),
@@ -154,6 +209,21 @@ export function createApp(state) {
       reconciliation: { records: eng.s.providerRecords.filter(mine).slice(-100).reverse(), matched: eng.s.reconciliation.filter(mine).length },
       audit: has('*') || has('audit.view') ? eng.s.audit.filter(mine).slice(0, 100) : [],
       rolePermissions: ROLE_PERMISSIONS,
+      settlement: acc.settlement || 'simulated',
+      chain: acc.chain || null,
+      platform: eng.s.platform || { mode: 'demo' },
+      fx: eng.s.fx || {},
+      departments: org ? (eng.s.departments || []).filter((d) => d.orgId === org.id) : [],
+      invitations: org ? (eng.s.invitations || []).filter((i) => i.orgId === org.id && i.status === 'pending') : [],
+      customers: (eng.s.customers || []).filter(mine),
+      invoices: (eng.s.invoices || []).filter(mine).map((i) => eng.invoiceView(i)),
+      payrollRuns: (eng.s.payrollRuns || []).filter(mine),
+      onramps: (eng.s.onramps || []).filter(mine),
+      pendingChainVaults: (eng.s.pendingChainVaults || []).filter(mine),
+      loans: (eng.s.chainLoans || []).filter((l) => l.borrowerAccountId === accountId || l.lenderAccountId === accountId),
+      outbox: (eng.s.outbox || []).filter((o) => o.accountId === accountId && o.status !== 'done').map(({ id, kind, status, attempts, lastError, txnId }) => ({ id, kind, status, attempts, lastError, txnId })),
+      proofs: (eng.s.zkCredentials || {})[accountId] ? { snapshotRoot: eng.s.platform?.snapshot?.root || null, hasCredential: true } : { hasCredential: false },
+      me: { kyc: eng.s.users.find((x) => x.id === userId)?.kyc, platformAdmin: !!eng.s.users.find((x) => x.id === userId)?.platformAdmin },
     };
   }
 
@@ -169,7 +239,7 @@ export function createApp(state) {
     } catch (e) { return { ok: false, error: { code: e.code || 'ERROR', message: e.message } }; }
   }
 
-  return { eng, dispatch, view, me, query, get state() { return eng.s; } };
+  return { eng, dispatch, dispatchSystem, register, view, me, adminView, query, get state() { return eng.s; } };
 }
 
 // ---------------- demo seed ----------------

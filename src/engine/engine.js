@@ -306,6 +306,7 @@ export class Engine {
   }
   createVault(actor, p) {
     const acc = this.requireAccess(actor, p.accountId, 'vault.manage');
+    if (acc.settlement === 'chain') throw new DomainError('CHAIN', 'On-chain vaults are created with your wallet so the treasury contract enforces their rules');
     assertAsset(p.asset);
     if (!acc.assets.includes(p.asset)) throw new DomainError('ASSET', `Account does not hold ${p.asset}`);
     assertAmount(p.target, 'target');
@@ -379,8 +380,14 @@ export class Engine {
     if (r.accountId !== accountId) throw new DomainError('ISOLATION', 'Recipient belongs to a different account');
     return r;
   }
-  addRecipient(actor, { accountId, name, bank, accountNumber, kind = 'supplier', network, address }) {
+  addRecipient(actor, { accountId, name, bank, accountNumber, kind = 'supplier', network, address, institution, resolvedName, salary }) {
     const acc = this.requireAccess(actor, accountId, 'recipient.manage');
+    if (!['supplier', 'employee', 'customer', 'other'].includes(kind)) throw new DomainError('VALIDATION', 'Unknown recipient type');
+    if (acc.settlement === 'chain' && !network) {
+      // Live payouts go through Paycrest: the bank code and a server-verified account name are mandatory.
+      if (!institution) throw new DomainError('VALIDATION', 'Choose the bank');
+      if (!resolvedName) throw new DomainError('VALIDATION', 'Account name could not be verified with the bank');
+    }
     if (!String(name || '').trim()) throw new DomainError('VALIDATION', 'Recipient name is required');
     if (network && network !== 'arbitrum') throw new DomainError('VALIDATION', 'Only Arbitrum is supported in this release');
     if (network) {
@@ -388,9 +395,9 @@ export class Engine {
     } else if (!/^\d{10}$/.test(accountNumber || '')) {
       throw new DomainError('VALIDATION', 'Nigerian bank account numbers (NUBAN) have 10 digits');
     }
-    const screened = SANCTIONS_LIST.includes(String(name).toLowerCase());
+    const screened = SANCTIONS_LIST.includes(String(name).toLowerCase()) || SANCTIONS_LIST.includes(String(resolvedName || '').toLowerCase());
     const r = {
-      id: this.id('rcp'), accountId: acc.id, name, bank, accountNumber, network, address, kind,
+      id: this.id('rcp'), accountId: acc.id, name, bank, accountNumber, network, address: address ? address.toLowerCase() : address, kind, institution: institution || null, accountName: resolvedName || null,
       verified: !screened, // simulated name enquiry
       sanctioned: screened, createdAt: iso(this.now),
     };
@@ -402,16 +409,26 @@ export class Engine {
   // ---------- obligations ----------
   createObligation(actor, p) {
     const acc = this.requireAccess(actor, p.accountId, 'obligation.manage');
-    assertAsset(p.asset); assertAmount(p.amount);
+    p = { ...p };
+    assertAsset(p.asset);
+    let fiat = null;
+    if (p.fiat) {
+      if (p.asset !== 'USDC') throw new DomainError('VALIDATION', 'Fiat-denominated obligations are funded in USDC');
+      assertAmount(p.fiat.amount); if (p.fiat.amount <= 0 || p.fiat.currency !== 'NGN') throw new DomainError('VALIDATION', 'Enter a naira amount');
+      fiat = { currency: 'NGN', amount: p.fiat.amount, paid: 0 };
+      p.amount = this.usdcForFiat(p.fiat.amount, this.fxRate('USDC', 'NGN'));
+    }
+    assertAmount(p.amount);
     if (p.amount <= 0) throw new DomainError('VALIDATION', 'Amount must be positive');
     if (!acc.assets.includes(p.asset)) throw new DomainError('ASSET', `Account does not hold ${p.asset}`);
     if (!String(p.name || '').trim()) throw new DomainError('VALIDATION', 'Obligation name is required');
     assertDate(p.dueDate, 'Due date');
     if (p.recipientId) this.ownRecipient(acc.id, p.recipientId);
+    if (p.departmentId && acc.ownerType === 'org' && this.findDepartment) this.findDepartment(acc.ownerId, p.departmentId);
     const o = {
       id: this.id('obl'), accountId: acc.id, name: p.name, category: p.category || 'other', asset: p.asset,
       amount: p.amount, paid: 0, dueDate: p.dueDate, critical: !!p.critical, recipientId: p.recipientId || null,
-      invoiceRef: p.invoiceRef || null, status: 'open', createdAt: iso(this.now), createdBy: actorLabel(actor),
+      invoiceRef: p.invoiceRef || null, status: 'open', createdAt: iso(this.now), createdBy: actorLabel(actor), fiat, departmentId: p.departmentId || null,
     };
     this.s.obligations.push(o);
     return o;
@@ -575,7 +592,7 @@ export class Engine {
       id: this.id('txn'), accountId: acc.id, type: p.type, asset: p.asset, amount: p.amount,
       network: p.asset === 'USDC' ? 'arbitrum' : null,
       source: p.source, destination: p.destination, initiator: actorLabel(actor), initiatorType: actor.type,
-      obligationId: p.obligationId || null, budgetRef: p.budgetRef || null, memo: p.memo || '',
+      obligationId: p.obligationId || null, budgetRef: p.budgetRef || null, memo: p.memo || '', fiat: p.fiat || null, departmentId: p.departmentId || null,
       idempotencyKey: p.idempotencyKey || `auto:${(this.s.seq.txn || 0) + 1}`,
       authorization: null, status: 'initiated', providerRef: null, attempts: 0, earmarkUsed: 0, budgetEarmarkUsed: 0,
       createdAt: iso(this.now), settledAt: null, failureReason: null, linkedTxnId: p.linkedTxnId || null,
@@ -648,7 +665,8 @@ export class Engine {
       if (r.accountId !== acc.id) throw new DomainError('ISOLATION', 'Recipient belongs to a different account');
       if (r.sanctioned) throw new DomainError('COMPLIANCE', 'Recipient is blocked by sanctions screening');
       if (!r.verified) throw new DomainError('VALIDATION', 'Recipient details are not verified');
-      if ((r.network && txn.asset !== 'USDC') || (!r.network && txn.asset === 'USDC')) throw new DomainError('ASSET', 'Recipient cannot receive this asset');
+      const offramp = !r.network && r.institution && txn.asset === 'USDC'; // Paycrest converts USDC → bank payout
+      if ((r.network && txn.asset !== 'USDC') || (!r.network && txn.asset === 'USDC' && !offramp)) throw new DomainError('ASSET', 'Recipient cannot receive this asset');
     }
     if (txn.obligationId) {
       const o = this.obligationView(this.find('obligations', txn.obligationId, 'Obligation'));
@@ -718,6 +736,7 @@ export class Engine {
   execute(txn) {
     this.checkFunds(txn);
     const acc = this.find('accounts', txn.accountId);
+    if (acc.settlement === 'chain' && this.executeLive) { this.executeLive(txn, acc); return; }
     const glFor = (end) => end.kind === 'operating' ? this.operatingGl(acc.id, txn.asset)
       : end.kind === 'vault' ? this.vaultGl(this.find('vaults', end.id))
         : this.ledgerAccount(acc.id, end.dir === 'in' ? 'external_in' : 'external_out', txn.asset, end.dir === 'in' ? 'equity' : 'expense', '');
@@ -768,7 +787,7 @@ export class Engine {
   }
   processProvider() {
     const done = [];
-    for (const txn of [...this.s.transactions].reverse().filter((t) => t.status === 'pending_settlement')) {
+    for (const txn of [...this.s.transactions].reverse().filter((t) => t.status === 'pending_settlement' && this.s.accounts.find((a) => a.id === t.accountId)?.settlement !== 'chain')) {
       const out = this.providerOutcome(txn);
       if (!out.ok) { this.failTxn(txn, out.reason, out.retryable); done.push(txn.id); continue; }
       this.settleExternal(txn);
@@ -798,7 +817,9 @@ export class Engine {
     if (txn.obligationId) {
       const o = this.find('obligations', txn.obligationId);
       o.paid += txn.amount;
-      if (o.paid >= o.amount) {
+      if (o.fiat && txn.fiat) o.fiat.paid += txn.fiat.amount;
+      if (o.fiat ? o.fiat.paid >= o.fiat.amount : o.paid >= o.amount) {
+        if (o.fiat) o.amount = o.paid;
         o.status = 'paid'; o.paidAt = iso(this.now);
         const e = this.earmarkFor(acc.id, o.asset, 'obligation', o.id);
         if (e) e.status = 'consumed';
@@ -869,16 +890,25 @@ export class Engine {
   }
   // Deposit (Flow C) — fiat via provider, or USDC on Arbitrum. Pending until verified.
   deposit(actor, { accountId, asset, amount, destination = { kind: 'operating' }, channel = 'bank_transfer', idempotencyKey }) {
-    this.requireAccess(actor, accountId, 'deposit');
+    const dacc = this.requireAccess(actor, accountId, 'deposit');
+    if (dacc.settlement === 'chain') throw new DomainError('CHAIN', 'Deposits arrive on-chain. Send USDC to your treasury account, or use "Fund with naira" (Paycrest on-ramp).');
     return this.initiateTransaction(actor, {
       accountId, type: 'deposit', asset, amount, source: { kind: 'external', dir: 'in', channel }, destination,
       memo: `${asset === 'USDC' ? 'USDC deposit (Arbitrum)' : 'Bank deposit'}${destination.kind === 'vault' ? ' to vault' : ''}`,
       idempotencyKey,
     });
   }
-  pay(actor, { accountId, recipientId, asset, amount, obligationId, budgetRef, memo, source = { kind: 'operating' }, idempotencyKey }) {
+  pay(actor, { accountId, recipientId, asset, amount, fiat, obligationId, budgetRef, memo, departmentId, source = { kind: 'operating' }, idempotencyKey }) {
+    const pacc = this.find('accounts', accountId, 'Account');
+    if (fiat) {
+      // Pay an exact naira amount from USDC via Paycrest: hold the USDC estimate (+1% headroom); the worker re-quotes exactly.
+      if (pacc.settlement !== 'chain') throw new DomainError('VALIDATION', 'Fiat-amount payouts are for on-chain (USDC) accounts');
+      if (fiat.currency !== 'NGN') throw new DomainError('VALIDATION', 'Paycrest payouts are enabled for NGN');
+      assertAmount(fiat.amount); if (fiat.amount <= 0) throw new DomainError('VALIDATION', 'Amount must be positive');
+      asset = 'USDC'; amount = this.usdcForFiat(fiat.amount, this.fxRate('USDC', 'NGN'));
+    }
     return this.initiateTransaction(actor, {
-      accountId, type: source.kind === 'vault' ? 'vault_payout' : 'payout', asset, amount, source,
+      accountId, type: source.kind === 'vault' ? 'vault_payout' : 'payout', asset, amount, source, fiat: fiat || null, departmentId,
       destination: { kind: 'external', id: recipientId }, obligationId, budgetRef, memo, idempotencyKey,
     });
   }
@@ -990,7 +1020,7 @@ export class Engine {
     const log = [];
     log.push({ job: 'provider', ...this.processProvider() });
     // Vault auto-funding (standing instruction approved at vault creation)
-    for (const v of this.s.vaults.filter((v) => v.status === 'active' && v.funding?.method === 'auto' && v.funding.nextRunAt <= this.today)) {
+    for (const v of this.s.vaults.filter((v) => v.status === 'active' && !v.chainVaultId && v.funding?.method === 'auto' && v.funding.nextRunAt <= this.today)) {
       const step = { daily: 1, weekly: 7, monthly: 30 }[v.funding.frequency];
       v.funding.nextRunAt = dateOf(parseDate(v.funding.nextRunAt) + step * DAY);
       const remaining = Math.max(0, v.target - this.vaultBalance(v));
@@ -1010,7 +1040,7 @@ export class Engine {
         v.unlockedNotified = true;
         v.history.push({ at: iso(this.now), event: 'release_eligible' });
         this.notify(v.accountId, 'Vault release conditions met', `${v.name} is now eligible for release (${format(view.balance, v.asset)}).`, 'success', [{ type: 'vault', id: v.id }]);
-        if (v.payout?.mode === 'recipient' && view.available > 0) {
+        if (v.chainVaultId) { /* released by the owner's wallet */ } else if (v.payout?.mode === 'recipient' && view.available > 0) {
           this.initiateTransaction({ type: 'system', id: 'vault_payout' }, { accountId: v.accountId, type: 'vault_payout', asset: v.asset, amount: view.available, source: { kind: 'vault', id: v.id }, destination: { kind: 'external', id: v.payout.recipientId }, memo: `Configured payout — ${v.name}`, idempotencyKey: `payout:${v.id}`, authorization: { method: 'vault_payout_rule' } });
         } else if (v.payout?.mode === 'self' && view.available > 0) {
           this.initiateTransaction({ type: 'system', id: 'vault_payout' }, { accountId: v.accountId, type: 'vault_withdrawal', asset: v.asset, amount: view.available, source: { kind: 'vault', id: v.id }, destination: { kind: 'operating' }, memo: `Configured release to operating — ${v.name}`, idempotencyKey: `payout:${v.id}`, authorization: { method: 'vault_payout_rule' } });
@@ -1034,6 +1064,7 @@ export function describeTxn(t, eng) {
     if (end.kind === 'operating') return 'Operating';
     if (end.kind === 'vault') return `Vault “${eng.s.vaults.find((v) => v.id === end.id)?.name}”`;
     if (end.kind === 'external' && end.id) return eng.s.recipients.find((r) => r.id === end.id)?.name || 'External';
+    if (end.kind === 'external' && (end.address || end.from)) { const a = end.address || end.from; return a.startsWith('loan:') ? `Loan #${a.slice(5)}` : `${a.slice(0, 6)}…${a.slice(-4)}`; }
     return t.asset === 'USDC' ? 'Arbitrum wallet' : 'Bank';
   };
   return `${amt} · ${name(t.source)} → ${name(t.destination)}`;

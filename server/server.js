@@ -1,119 +1,374 @@
-// Agapay HTTP server: JSON API over the financial core + static web UI.
-// Zero runtime dependencies. State persists to data/agapay.json (swap for PostgreSQL in production — see README).
+// Agapay HTTP server.
 //
-// Environment:
-//   PORT               default 3000
-//   AGAPAY_DATA_DIR    where agapay.json lives (default ./data)
-//   AGAPAY_DEMO=0      disable demo controls (time travel, simulated providers, reset)
-//   ANTHROPIC_API_KEY  optional: Claude classifies chat requests (see server/llm.js)
+// Modes
+//   AGAPAY_MODE=demo  (default) seeded demo data, role switcher, simulated providers, time travel.
+//   AGAPAY_MODE=live  real users (sessions), real clock, PostgreSQL, on-chain treasury + Paycrest.
+//
+// Environment (live)
+//   DATABASE_URL                 PostgreSQL connection string (JSON file store if unset; dev only)
+//   AGAPAY_ENCRYPTION_KEY        32-byte key (hex/base64) for KYC identifiers  [required in live]
+//   AGAPAY_ADMIN_EMAILS          comma-separated emails that get platform compliance access
+//   CHAIN_RPC_URL, TREASURY_ADDRESS, ATTESTATIONS_ADDRESS, OPERATOR_PRIVATE_KEY, CHAIN_CONFIRMATIONS, CHAIN_START_BLOCK,
+//   CHAIN_NETWORK_NAME, CHAIN_EXPLORER_URL, CHAIN_PUBLIC_RPC_URL
+//   PAYCREST_API_KEY, PAYCREST_API_SECRET, PAYCREST_BASE_URL, PAYCREST_NETWORK (e.g. base)
+//   COOKIE_SECURE=1 behind HTTPS;  PORT
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, seedDemo } from '../src/engine/api.js';
+import { emptyState } from '../src/engine/engine.js';
+import { format } from '../src/engine/money.js';
 import { classifyWithClaude } from './llm.js';
+import { createStore } from './store.js';
+import { hashPassword, verifyPassword, burnPasswordCheck, Sessions, Throttle, parseCookies, sessionCookie, clearCookie, encryptionKey, encryptField, WalletChallenges } from './auth.js';
+import { ChainClient } from './chain.js';
+import { PaycrestClient, verifyPaycrestSignature } from './providers/paycrest.js';
+import { LiveRuntime } from './live.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEMO_COMMANDS = new Set(['advanceTime', 'processProvider', 'simulateUnmatchedCredit', 'verifyIdentity']);
-const STATUS = { AUTH: 401, FORBIDDEN: 403, AGENT_FORBIDDEN: 403, AGENT_CANNOT_CHANGE_AUTHORITY: 403, ISOLATION: 403, NOT_FOUND: 404, UNKNOWN_COMMAND: 404, UNKNOWN_QUERY: 404, IDEMPOTENCY_CONFLICT: 409, INTERNAL: 500 };
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json' };
+const STATUS = { AUTH: 401, FORBIDDEN: 403, AGENT_FORBIDDEN: 403, AGENT_CANNOT_CHANGE_AUTHORITY: 403, ISOLATION: 403, COMPLIANCE: 403, NOT_FOUND: 404, UNKNOWN_COMMAND: 404, UNKNOWN_QUERY: 404, IDEMPOTENCY_CONFLICT: 409, EMAIL_TAKEN: 409, INTERNAL: 500 };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.wasm': 'application/wasm' };
 const SECURITY_HEADERS = {
-  'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer',
-  'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http: https: ws: wss:; frame-ancestors 'none'",
 };
-
 class HttpError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
+const today9 = () => { const t = new Date(); t.setUTCHours(9, 0, 0, 0); return t.getTime(); };
 
-export function startServer({ port = Number(process.env.PORT || 3000), dataDir = process.env.AGAPAY_DATA_DIR || path.join(ROOT, 'data'), demo = process.env.AGAPAY_DEMO !== '0', log = console.log } = {}) {
-  const DATA_FILE = path.join(dataDir, 'agapay.json');
-  const today9 = () => { const t = new Date(); t.setUTCHours(9, 0, 0, 0); return t.getTime(); };
+export async function startServer(opts = {}) {
+  const env = { ...process.env, ...(opts.env || {}) };
+  const mode = opts.mode || env.AGAPAY_MODE || 'demo';
+  const live = mode === 'live';
+  const demo = live ? env.AGAPAY_DEMO_CONTROLS === '1' : (opts.demo ?? env.AGAPAY_DEMO !== '0');
+  const log = opts.log || console.log;
+  const port = opts.port ?? Number(env.PORT || 3000);
+  const dataDir = opts.dataDir || env.AGAPAY_DATA_DIR || path.join(ROOT, 'data');
+  const secureCookie = env.COOKIE_SECURE === '1';
+  const encKey = encryptionKey(env.AGAPAY_ENCRYPTION_KEY) || (live && !opts.allowEphemeralKey ? (() => { throw new Error('AGAPAY_ENCRYPTION_KEY is required in live mode'); })() : encryptionKey(Buffer.alloc(32, 7).toString('hex')));
+  const adminEmails = new Set(String(env.AGAPAY_ADMIN_EMAILS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
 
-  function load() {
-    if (fs.existsSync(DATA_FILE)) {
-      try { return createApp(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))); } catch (e) {
-        // Never overwrite unreadable data: keep a copy for recovery, then start fresh.
-        const backup = `${DATA_FILE}.corrupt-${Date.now()}`;
-        fs.copyFileSync(DATA_FILE, backup);
-        log(`State file unreadable (${e.message}); preserved as ${backup}; reseeding.`);
-      }
-    }
-    return seedDemo(today9());
+  // ---------------- integrations
+  let chain = null; let paycrest = null;
+  if (env.CHAIN_RPC_URL && env.TREASURY_ADDRESS) {
+    chain = await new ChainClient({ rpcUrl: env.CHAIN_RPC_URL, treasuryAddress: env.TREASURY_ADDRESS, attestationsAddress: env.ATTESTATIONS_ADDRESS, operatorKey: env.OPERATOR_PRIVATE_KEY, confirmations: Number(env.CHAIN_CONFIRMATIONS || 1), startBlock: Number(env.CHAIN_START_BLOCK || 0), network: env.CHAIN_NETWORK_NAME || 'evm', explorerUrl: env.CHAIN_EXPLORER_URL || '' }).init();
   }
-  let app = load();
-  function save() {
-    fs.mkdirSync(dataDir, { recursive: true });
-    const tmp = `${DATA_FILE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(app.state));
-    fs.renameSync(tmp, DATA_FILE); // atomic replace
-  }
-  save();
+  if (env.PAYCREST_API_KEY) paycrest = new PaycrestClient({ apiKey: env.PAYCREST_API_KEY, apiSecret: env.PAYCREST_API_SECRET, baseUrl: env.PAYCREST_BASE_URL || 'https://api.paycrest.io', network: env.PAYCREST_NETWORK || 'base', token: 'USDC' });
+  if (live && !chain) log('WARNING: live mode without CHAIN_RPC_URL/TREASURY_ADDRESS: accounts settle in sandbox (simulated) mode.');
 
-  const send = (res, code, body, type = 'application/json') => {
-    res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
+  // ---------------- state
+  const store = opts.store || await createStore({ databaseUrl: opts.databaseUrl ?? env.DATABASE_URL, dataDir, log });
+  let loaded = await store.load();
+  let app = loaded ? createApp(loaded) : live ? createApp(emptyState(Date.now())) : seedDemo(today9());
+  const platformInfo = () => ({
+    mode: live ? 'live' : 'demo', settlement: live && chain ? 'chain' : 'simulated',
+    network: chain?.network || null, chainId: chain?.chainId || null, treasuryAddress: chain?.treasuryAddress || null, tokenAddress: chain?.tokenAddress || null,
+    attestationsAddress: chain?.attestationsAddress || null, operatorAddress: chain?.operatorAddress || null, explorerUrl: chain?.explorerUrl || null,
+    publicRpcUrl: env.CHAIN_PUBLIC_RPC_URL || null, paycrest: !!paycrest, snapshot: app.state.platform?.snapshot || null, solvency: app.state.platform?.solvency || null,
+  });
+  app.state.platform = platformInfo();
+  const save = () => store.save(app.state);
+  await save();
+
+  // Serialise all writes: commands run one at a time (durable ordering, no lost updates).
+  let queue = Promise.resolve();
+  const exclusive = (fn) => { const p = queue.then(fn, fn); queue = p.catch(() => {}); return p; };
+  const tick = () => { if (live) app.state.clockMs = Date.now(); };
+
+  const sessions = new Sessions(() => app.state);
+  const loginThrottle = new Throttle({ max: 5, windowMs: 15 * 60e3 });
+  const signupThrottle = new Throttle({ max: 10, windowMs: 60 * 60e3 });
+  const verifyThrottle = new Throttle({ max: 30, windowMs: 60 * 60e3 });
+  const challenges = new WalletChallenges();
+
+  const runtime = chain ? new LiveRuntime({ getApp: () => app, exclusive, save, chain, paycrest, log, pollMs: Number(env.LIVE_POLL_MS || 1500) }) : null;
+  if (runtime && !opts.manualRuntime) runtime.start();
+  // Sandbox (live without chain): settle simulated payments automatically.
+  const sandboxTimer = live && !chain ? setInterval(() => exclusive(async () => { tick(); app.eng.processProvider(); await save(); }), 3000) : null;
+  // Daily jobs in live mode (agents, unlock checks, schedules) once per calendar day.
+  const dailyTimer = live ? setInterval(() => exclusive(async () => {
+    tick();
+    const day = app.eng.today;
+    if (app.state.lastDaily === day) return;
+    app.state.lastDaily = day;
+    const { runAllAgents } = await import('../src/engine/agents.js');
+    app.eng.runScheduled((e) => runAllAgents(e));
+    await save();
+  }), 10 * 60e3) : null;
+
+  // ---------------- helpers
+  const send = (res, code, body, type = 'application/json', extra = {}) => {
+    res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...extra });
     res.end(type === 'application/json' ? JSON.stringify(body) : body);
   };
   const fail = (res, status, code, message) => send(res, status, { ok: false, error: { code, message } });
-  const readBody = (req) => new Promise((resolve, reject) => {
-    let data = ''; let size = 0;
-    req.on('data', (c) => { size += c.length; if (size > 1e6) { reject(new HttpError(413, 'TOO_LARGE', 'Request body too large')); req.destroy(); } else data += c; });
-    req.on('end', () => {
-      if (!data) return resolve({});
-      try { const v = JSON.parse(data); if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(); resolve(v); } catch { reject(new HttpError(400, 'BAD_JSON', 'Request body must be a JSON object')); }
-    });
-    req.on('error', reject);
+  const readRaw = (req, limit = 1e6) => new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new HttpError(413, 'TOO_LARGE', 'Request body too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks))); req.on('error', reject);
   });
-  const userOf = (req, url) => req.headers['x-user-id'] || url.searchParams.get('user') || '';
-  const requireUser = (uid) => { if (!app.state.users.some((u) => u.id === uid)) throw new HttpError(401, 'AUTH', 'Unknown or missing user (send the X-User-Id header)'); return uid; };
+  const readBody = async (req) => {
+    const raw = await readRaw(req);
+    if (!raw.length) return {};
+    try { const v = JSON.parse(raw.toString('utf8')); if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(); return v; } catch { throw new HttpError(400, 'BAD_JSON', 'Request body must be a JSON object'); }
+  };
+  const ipOf = (req) => (req.socket.remoteAddress || '') + '';
+  function currentUser(req, url) {
+    if (live) {
+      const token = parseCookies(req.headers.cookie).agapay_sid;
+      const uid = sessions.resolve(token);
+      if (!uid || !app.state.users.some((u) => u.id === uid)) throw new HttpError(401, 'AUTH', 'Please sign in');
+      return uid;
+    }
+    const uid = req.headers['x-user-id'] || url.searchParams.get('user') || '';
+    if (!app.state.users.some((u) => u.id === uid)) throw new HttpError(401, 'AUTH', 'Unknown or missing user (send the X-User-Id header)');
+    return uid;
+  }
   const requireMethod = (req, m) => { if (req.method !== m) throw new HttpError(405, 'METHOD_NOT_ALLOWED', `Use ${m}`); };
+  // CSRF defence for cookie sessions: state-changing requests must carry a custom header (cannot be sent cross-site without CORS).
+  const requireCsrf = (req) => { if (live && req.method !== 'GET' && req.headers['x-agapay'] !== '1') throw new HttpError(403, 'CSRF', 'Missing X-Agapay header'); };
+  const run = (fn) => exclusive(async () => { tick(); const r = await fn(); if (r?.ok !== false) await save(); return r; });
 
-  // Serialise all writes: commands run one at a time (simple, durable ordering).
-  let queue = Promise.resolve();
-  const exclusive = (fn) => { const p = queue.then(fn, fn); queue = p.catch(() => {}); return p; };
+  let banksCache = null;
+  async function banks() {
+    if (!paycrest) return (await import('./providers/paycrest-mock.js')).MOCK_INSTITUTIONS;
+    if (!banksCache || Date.now() - banksCache.at > 6 * 3600e3) banksCache = { at: Date.now(), list: await paycrest.institutions('NGN') };
+    return banksCache.list;
+  }
 
+  // ---------------- request handler
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {
-      if (url.pathname === '/api/health') return send(res, 200, { ok: true, today: app.eng.today, demo, llm: !!process.env.ANTHROPIC_API_KEY });
+      if (url.pathname === '/api/health') return send(res, 200, { ok: true, mode, demo, today: app.eng.today, store: store.kind, chain: !!chain, paycrest: !!paycrest, llm: !!env.ANTHROPIC_API_KEY, indexedBlock: app.state.chainCursor?.block ?? null });
+      if (url.pathname === '/api/config') return send(res, 200, { ok: true, result: { ...platformInfo(), demo } });
+
+      // ---- auth (live)
+      if (url.pathname === '/api/auth/signup') {
+        requireMethod(req, 'POST'); requireCsrf(req);
+        if (!live) throw new HttpError(404, 'NOT_FOUND', 'Sign-up is available in live mode');
+        if (!signupThrottle.check(ipOf(req))) throw new HttpError(429, 'RATE_LIMITED', 'Too many sign-ups from this address. Try again later.');
+        const b = await readBody(req);
+        let passwordHash; try { passwordHash = hashPassword(b.password); } catch (e) { throw new HttpError(422, 'VALIDATION', e.message); }
+        const r = await run(async () => app.register({ name: b.name, email: b.email, passwordHash, platformAdmin: adminEmails.has(String(b.email || '').trim().toLowerCase()), settlement: chain ? 'chain' : 'simulated' }));
+        signupThrottle.fail(ipOf(req));
+        if (!r.ok) return fail(res, STATUS[r.error.code] || 422, r.error.code, r.error.message);
+        const token = sessions.create(r.result.user.id); await exclusive(save);
+        return send(res, 201, { ok: true, result: { user: r.result.user } }, 'application/json', { 'Set-Cookie': sessionCookie(token, { secure: secureCookie }) });
+      }
+      if (url.pathname === '/api/auth/login') {
+        requireMethod(req, 'POST'); requireCsrf(req);
+        if (!live) throw new HttpError(404, 'NOT_FOUND', 'Login is available in live mode');
+        const b = await readBody(req);
+        const email = String(b.email || '').trim().toLowerCase();
+        const key = `${ipOf(req)}|${email}`;
+        if (!loginThrottle.check(key)) throw new HttpError(429, 'RATE_LIMITED', 'Too many attempts. Wait 15 minutes and try again.');
+        const u = app.state.users.find((x) => x.email.toLowerCase() === email);
+        const ok = u ? verifyPassword(b.password, u.passwordHash) : burnPasswordCheck(b.password) && false;
+        if (!ok) { loginThrottle.fail(key); throw new HttpError(401, 'AUTH', 'Email or password is incorrect'); }
+        loginThrottle.reset(key);
+        app.eng.acceptInvitations(u);
+        const token = sessions.create(u.id); await exclusive(save);
+        return send(res, 200, { ok: true }, 'application/json', { 'Set-Cookie': sessionCookie(token, { secure: secureCookie }) });
+      }
+      if (url.pathname === '/api/auth/logout') {
+        requireMethod(req, 'POST'); requireCsrf(req);
+        sessions.destroy(parseCookies(req.headers.cookie).agapay_sid); await exclusive(save);
+        return send(res, 200, { ok: true }, 'application/json', { 'Set-Cookie': clearCookie(secureCookie) });
+      }
+
+      // ---- reads
       if (url.pathname === '/api/me') {
-        const uid = userOf(req, url) || app.state.users[0].id; // first visit: default demo user
-        return send(res, 200, { ok: true, result: app.me(requireUser(uid)) });
+        let uid;
+        try { uid = currentUser(req, url); } catch (e) { if (!live && !req.headers['x-user-id'] && !url.searchParams.get('user')) uid = app.state.users[0]?.id; else throw e; }
+        tick();
+        return send(res, 200, { ok: true, result: app.me(uid) });
       }
       if (url.pathname === '/api/view') {
-        const uid = requireUser(userOf(req, url));
+        const uid = currentUser(req, url); tick();
         try { return send(res, 200, { ok: true, result: app.view(uid, url.searchParams.get('account')) }); } catch (e) { return fail(res, STATUS[e.code] || 422, e.code || 'ERROR', e.message); }
       }
+      if (url.pathname === '/api/admin') {
+        const uid = currentUser(req, url);
+        try { return send(res, 200, { ok: true, result: app.adminView(uid) }); } catch (e) { return fail(res, STATUS[e.code] || 403, e.code || 'FORBIDDEN', e.message); }
+      }
+      if (url.pathname === '/api/banks') { currentUser(req, url); return send(res, 200, { ok: true, result: await banks() }); }
+      if (url.pathname === '/api/banks/verify') {
+        requireMethod(req, 'POST'); requireCsrf(req);
+        const uid = currentUser(req, url);
+        if (!verifyThrottle.check(uid)) throw new HttpError(429, 'RATE_LIMITED', 'Too many lookups. Try again later.');
+        verifyThrottle.fail(uid);
+        const b = await readBody(req);
+        if (!/^\d{10}$/.test(String(b.accountIdentifier || ''))) throw new HttpError(422, 'VALIDATION', 'Account numbers have 10 digits');
+        if (!paycrest) return send(res, 200, { ok: true, result: { accountName: null, simulated: true } });
+        try { return send(res, 200, { ok: true, result: { accountName: await paycrest.verifyAccount(b.institution, b.accountIdentifier) } }); } catch (e) { throw new HttpError(422, 'BANK_LOOKUP', e.message); }
+      }
+
+      // ---- commands
       if (url.pathname === '/api/command') {
-        requireMethod(req, 'POST');
-        const uid = requireUser(userOf(req, url));
+        requireMethod(req, 'POST'); requireCsrf(req);
+        const uid = currentUser(req, url);
         const body = await readBody(req);
         if (typeof body.command !== 'string') throw new HttpError(400, 'BAD_REQUEST', 'command is required');
         if (body.payload !== undefined && (typeof body.payload !== 'object' || body.payload === null || Array.isArray(body.payload))) throw new HttpError(400, 'BAD_REQUEST', 'payload must be an object');
         if (!demo && DEMO_COMMANDS.has(body.command)) throw new HttpError(403, 'DEMO_DISABLED', 'Demo controls are disabled on this server');
-        const out = await exclusive(async () => {
-          let payload = body.payload || {};
-          if (body.command === 'ask' && process.env.ANTHROPIC_API_KEY && !payload.intent) {
-            const c = await classifyWithClaude(payload.message).catch(() => null);
-            if (c) payload = { ...payload, intent: c.intent, args: c.args };
+        let payload = body.payload || {};
+        const trusted = {};
+        // Server-side evidence for sensitive commands (never trusted from the client).
+        if (body.command === 'submitKyc') {
+          const bvn = String(payload.bvn || '').replace(/\s/g, ''); const nin = String(payload.nin || '').replace(/\s/g, '');
+          if (!/^\d{11}$/.test(bvn)) throw new HttpError(422, 'VALIDATION', 'BVN must be 11 digits');
+          if (!/^\d{11}$/.test(nin)) throw new HttpError(422, 'VALIDATION', 'NIN must be 11 digits');
+          Object.assign(trusted, { bvnLast4: bvn.slice(-4), ninLast4: nin.slice(-4), encrypted: encryptField(encKey, JSON.stringify({ bvn, nin })) });
+        }
+        if (body.command === 'addRecipient' && payload.institution && !payload.network) {
+          const acc = app.state.accounts.find((a) => a.id === payload.accountId);
+          if (acc?.settlement === 'chain') {
+            if (!paycrest) throw new HttpError(503, 'PAYCREST', 'Paycrest is not configured on this server');
+            try { trusted.resolvedName = await paycrest.verifyAccount(payload.institution, payload.accountNumber); } catch (e) { throw new HttpError(422, 'BANK_LOOKUP', `Bank account check failed: ${e.message}`); }
+            if (!trusted.resolvedName) trusted.resolvedName = String(payload.name || '').trim(); // corridor without name lookup
           }
-          const r = app.dispatch(uid, body.command, payload);
-          if (r.ok) save();
-          return r;
-        });
+        }
+        if (body.command === 'ask' && env.ANTHROPIC_API_KEY && !payload.intent) {
+          const c = await classifyWithClaude(payload.message).catch(() => null);
+          if (c) payload = { ...payload, intent: c.intent, args: c.args };
+        }
+        const out = await run(async () => app.dispatch(uid, body.command, payload, trusted));
         return send(res, out.ok ? 200 : STATUS[out.error.code] || 422, out);
       }
       if (url.pathname === '/api/query') {
-        requireMethod(req, 'POST');
-        const uid = requireUser(userOf(req, url));
+        requireMethod(req, 'POST'); requireCsrf(req);
+        const uid = currentUser(req, url);
         const body = await readBody(req);
         const r = app.query(uid, body.name, body.params || {});
         return send(res, r.ok ? 200 : STATUS[r.error.code] || 422, r);
       }
+
+      // ---- wallet linking (proof of ownership by signature)
+      if (url.pathname === '/api/wallet/challenge') {
+        requireMethod(req, 'POST'); requireCsrf(req);
+        const uid = currentUser(req, url); const b = await readBody(req);
+        if (!chain) throw new HttpError(503, 'CHAIN', 'No chain configured');
+        const acc = app.state.accounts.find((a) => a.id === b.accountId);
+        if (!acc || app.eng.roleFor(uid, acc) !== 'owner') throw new HttpError(403, 'FORBIDDEN', 'Only the account owner can link a wallet');
+        if (!/^0x[0-9a-fA-F]{40}$/.test(String(b.address || ''))) throw new HttpError(422, 'VALIDATION', 'Invalid wallet address');
+        return send(res, 200, { ok: true, result: challenges.issue(uid, acc.id, b.address, { chainId: chain.chainId }) });
+      }
+      if (url.pathname === '/api/wallet/verify') {
+        requireMethod(req, 'POST'); requireCsrf(req);
+        const uid = currentUser(req, url); const b = await readBody(req);
+        const c = challenges.verify(String(b.nonce || ''), String(b.signature || ''), uid);
+        if (!c) throw new HttpError(401, 'SIGNATURE', 'Signature did not match the wallet, or the challenge expired');
+        const salt = ChainClient.saltFor(c.accountId);
+        const r = await run(async () => app.dispatchSystem('walletVerified', { accountId: c.accountId, address: c.address, salt }));
+        if (!r.ok) return fail(res, 422, r.error.code, r.error.message);
+        return send(res, 200, { ok: true, result: { salt, treasury: chain.treasuryAddress, expectedAccountId: ChainClient.chainAccountId(c.address, salt) } });
+      }
+
+      // ---- Paycrest webhooks (raw-body HMAC-SHA256 verification)
+      if (url.pathname === '/api/webhooks/paycrest') {
+        requireMethod(req, 'POST');
+        const raw = await readRaw(req);
+        if (!paycrest || !verifyPaycrestSignature(raw, req.headers['x-paycrest-signature'], env.PAYCREST_API_SECRET)) return fail(res, 401, 'SIGNATURE', 'Invalid signature');
+        let evt; try { evt = JSON.parse(raw.toString('utf8')); } catch { return fail(res, 400, 'BAD_JSON', 'Invalid JSON'); }
+        send(res, 200, { ok: true }); // acknowledge first, as Paycrest recommends
+        if (runtime) runtime.paycrestWebhook(evt).catch((e) => log(`webhook processing: ${e.message}`));
+        return;
+      }
+
+      // ---- zero-knowledge proofs (PRD §18.3)
+      if (url.pathname.startsWith('/api/zk/')) {
+        requireCsrf(req);
+        const zk = await import('../zk/lib.mjs');
+        if (!zk.available()) throw new HttpError(503, 'ZK', 'ZK keys are not built on this server (npm run zk:setup)');
+        const uid = currentUser(req, url);
+        const user = app.state.users.find((u) => u.id === uid);
+        const body = req.method === 'POST' ? await readBody(req) : {};
+        if (url.pathname === '/api/zk/snapshot') {
+          requireMethod(req, 'POST');
+          if (!user.platformAdmin && !demo) throw new HttpError(403, 'FORBIDDEN', 'Platform access required');
+          const entries = app.state.accounts.map((a) => ({ accountId: a.id, balance: BigInt(Math.max(0, app.eng.operatingBalance(a.id, a.assets.includes('USDC') ? 'USDC' : a.assets[0]) + app.state.vaults.filter((v) => v.accountId === a.id && v.asset === 'USDC').reduce((s, v) => s + app.eng.vaultBalance(v), 0))) }));
+          const snap = await zk.buildBalanceSnapshot(entries);
+          let tx = null;
+          if (chain?.attestations && chain.operator) { try { const t = await chain.attestations.publishSnapshot(snap.root); tx = (await t.wait()).hash; } catch (e) { log(`publishSnapshot: ${e.shortMessage || e.message}`); } }
+          await run(async () => {
+            app.state.zkCredentials = {};
+            for (const c of snap.credentials) app.state.zkCredentials[c.accountId] = encryptField(encKey, JSON.stringify(c, (k, v) => (typeof v === 'bigint' ? v.toString() : v)));
+            app.state.platform.snapshot = { root: snap.root.toString(), at: new Date().toISOString(), accounts: entries.length, tx };
+            return { ok: true };
+          });
+          return send(res, 200, { ok: true, result: app.state.platform.snapshot });
+        }
+        if (url.pathname === '/api/zk/prove-threshold') {
+          requireMethod(req, 'POST');
+          const acc = app.state.accounts.find((a) => a.id === body.accountId);
+          if (!acc || !app.eng.can({ type: 'user', id: uid }, acc, 'pay')) throw new HttpError(403, 'FORBIDDEN', 'You cannot create proofs for this account');
+          const blob = app.state.zkCredentials?.[acc.id];
+          if (!blob) throw new HttpError(409, 'ZK', 'No balance snapshot includes this account yet');
+          const { decryptField } = await import('./auth.js');
+          const c = JSON.parse(decryptField(encKey, blob));
+          const cred = { ...c, balance: BigInt(c.balance), salt: BigInt(c.salt), accountSecret: BigInt(c.accountSecret), pathElements: c.pathElements.map(BigInt) };
+          const threshold = BigInt(body.threshold);
+          if (threshold <= 0n) throw new HttpError(422, 'VALIDATION', 'Threshold must be positive');
+          const context = await zk.contextFor(String(body.context || 'agapay'));
+          try {
+            const p = await zk.proveThreshold(cred, BigInt(app.state.platform.snapshot.root), threshold, context);
+            return send(res, 200, { ok: true, result: { kind: 'balance_threshold', proof: p.proof, publicSignals: p.publicSignals, statement: `An Agapay account in snapshot ${app.state.platform.snapshot.root.slice(0, 12)}… holds at least ${format(Number(threshold), 'USDC')}`, context: String(body.context || 'agapay') } });
+          } catch (e) { throw new HttpError(422, 'ZK', e.message); }
+        }
+        if (url.pathname === '/api/zk/verify') {
+          requireMethod(req, 'POST');
+          const kind = body.kind === 'solvency' ? 'solvency' : 'balance_threshold';
+          let valid = false; try { valid = await zk.verify(kind, body.proof, body.publicSignals); } catch { valid = false; }
+          let onchain = null;
+          if (valid && kind === 'balance_threshold' && chain?.attestations) {
+            const cd = zk.toCalldata(body.proof);
+            try { onchain = await chain.attestations.checkEligibility(body.publicSignals[0], body.publicSignals[1], body.publicSignals[2], cd.a, cd.b, cd.c); } catch (e) { onchain = false; }
+          }
+          const snapshotKnown = kind === 'balance_threshold' ? body.publicSignals?.[0] === app.state.platform?.snapshot?.root : true;
+          return send(res, 200, { ok: true, result: { valid, onchain, snapshotKnown, threshold: kind === 'balance_threshold' ? body.publicSignals?.[1] : null } });
+        }
+        if (url.pathname === '/api/zk/solvency') {
+          requireMethod(req, 'POST');
+          if (!user.platformAdmin && !demo) throw new HttpError(403, 'FORBIDDEN', 'Platform access required');
+          const balances = app.state.accounts.filter((a) => a.assets.includes('USDC')).map((a) => BigInt(Math.max(0, app.eng.operatingBalance(a.id, 'USDC') + app.state.vaults.filter((v) => v.accountId === a.id && v.asset === 'USDC').reduce((s, v) => s + app.eng.vaultBalance(v), 0))));
+          if (balances.length > zk.SOLVENCY_N) throw new HttpError(422, 'ZK', `This build proves up to ${zk.SOLVENCY_N} accounts per batch`);
+          const reserves = chain ? BigInt(await chain.treasuryBalance()) : balances.reduce((s, b) => s + b, 0n);
+          let p; try { p = await zk.proveSolvency(balances, reserves); } catch (e) { throw new HttpError(422, 'ZK', `Cannot prove solvency: ${e.message}`); }
+          let tx = null;
+          if (chain?.attestations && chain.operator) {
+            const cd = zk.toCalldata(p.proof);
+            try { const t = await chain.attestations.proveSolvency(p.publicSignals[0], balances.length, cd.a, cd.b, cd.c); tx = (await t.wait()).hash; } catch (e) { log(`proveSolvency: ${e.shortMessage || e.message}`); }
+          }
+          const liabilities = balances.reduce((s, b) => s + b, 0n);
+          await run(async () => { app.state.platform.solvency = { commitmentsRoot: p.commitmentsRoot.toString(), reserves: reserves.toString(), accounts: balances.length, at: new Date().toISOString(), tx, proof: p.proof, publicSignals: p.publicSignals, coverageBps: liabilities > 0n ? Number((reserves * 10000n) / liabilities) : null }; return { ok: true }; });
+          return send(res, 200, { ok: true, result: app.state.platform.solvency });
+        }
+        throw new HttpError(404, 'NOT_FOUND', 'Unknown ZK route');
+      }
+
+      // ---- reports (PRD §20): CSV exports
+      const rep = url.pathname.match(/^\/api\/reports\/(transactions|journal|obligations|invoices|trial-balance)\.csv$/);
+      if (rep) {
+        const uid = currentUser(req, url);
+        const v = app.view(uid, url.searchParams.get('account'));
+        const esc = (x) => { const s = String(x ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+        const amt = (u, a) => format(u, a).replace(/[^0-9.-]/g, '');
+        const rows = {
+          transactions: [['id', 'date', 'type', 'status', 'asset', 'amount', 'movement', 'memo', 'initiated_by', 'reference'], ...v.transactions.map((t) => [t.id, t.createdAt, t.type, t.status, t.asset, amt(t.amount, t.asset), t.label, t.memo, t.initiator, t.providerRef])],
+          journal: [['entry', 'date', 'txn', 'memo', 'ledger_account', 'debit', 'credit', 'asset'], ...v.journal.flatMap((j) => j.lines.map((l) => [j.id, j.at, j.txnId, j.memo, v.trialBalance.rows.find((r) => r.id === l.gl)?.name, amt(l.debit, j.asset), amt(l.credit, j.asset), j.asset]))],
+          obligations: [['id', 'name', 'category', 'due', 'asset', 'amount', 'paid', 'outstanding', 'reserved', 'status'], ...v.obligations.map((o) => [o.id, o.name, o.category, o.dueDate, o.asset, amt(o.amount, o.asset), amt(o.paid, o.asset), amt(o.outstanding, o.asset), amt(o.reserved, o.asset), o.status])],
+          invoices: [['number', 'customer', 'issued', 'due', 'asset', 'amount', 'paid', 'outstanding', 'status'], ...v.invoices.map((i) => [i.number, i.customer?.name, i.issuedAt, i.dueDate, i.asset, amt(i.amount, i.asset), amt(i.paid, i.asset), amt(i.outstanding, i.asset), i.overdue ? 'overdue' : i.status])],
+          'trial-balance': [['ledger_account', 'type', 'asset', 'debits', 'credits', 'balance'], ...v.trialBalance.rows.map((r) => [r.name, r.type, r.asset, amt(r.debits, r.asset), amt(r.credits, r.asset), amt(r.balance, r.asset)])],
+        }[rep[1]];
+        return send(res, 200, rows.map((r) => r.map(esc).join(',')).join('\n'), 'text/csv; charset=utf-8', { 'Content-Disposition': `attachment; filename="agapay-${rep[1]}-${app.eng.today}.csv"` });
+      }
+
       if (url.pathname === '/api/reset') {
         requireMethod(req, 'POST');
-        if (!demo) throw new HttpError(403, 'DEMO_DISABLED', 'Reset is disabled on this server');
-        await exclusive(async () => { app = seedDemo(today9()); save(); });
+        if (!demo || live) throw new HttpError(403, 'DEMO_DISABLED', 'Reset is disabled on this server');
+        await exclusive(async () => { app = seedDemo(today9()); app.state.platform = platformInfo(); await save(); });
         return send(res, 200, { ok: true });
       }
       if (url.pathname.startsWith('/api/')) throw new HttpError(404, 'NOT_FOUND', 'Unknown API route');
@@ -138,11 +393,15 @@ export function startServer({ port = Number(process.env.PORT || 3000), dataDir =
   return new Promise((resolve) => {
     server.listen(port, () => {
       const actual = server.address().port;
-      log(`Agapay running on http://localhost:${actual}  (simulated date ${app.eng.today}; data: ${DATA_FILE}; demo controls ${demo ? 'on' : 'off'})`);
-      if (process.env.ANTHROPIC_API_KEY) log('Claude-powered intent understanding: ON');
-      resolve({ server, port: actual, close: () => new Promise((r) => server.close(r)), get app() { return app; } });
+      log(`Agapay ${mode} on http://localhost:${actual}  (store: ${store.kind}; chain: ${chain ? `${chain.network} ${chain.treasuryAddress}` : 'off'}; paycrest: ${paycrest ? 'on' : 'off'}; demo controls ${demo ? 'on' : 'off'})`);
+      resolve({
+        server, port: actual, runtime, get app() { return app; }, store,
+        close: async () => { runtime?.stop(); clearInterval(sandboxTimer); clearInterval(dailyTimer); await new Promise((r) => server.close(r)); await queue; await store.close(); },
+      });
     });
   });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) startServer();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  startServer().catch((e) => { console.error(e.message); process.exit(1); });
+}
