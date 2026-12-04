@@ -5,10 +5,17 @@ A working implementation of the Agapay PRD's Phase 1. It covers accounts and org
 ## Run it
 
 ```bash
-node server/server.js          # Node 18+, no npm install needed
+node server/server.js          # Node 18+, no npm install needed to run
 # open http://localhost:3000
-npm test                       # 19 acceptance tests mapped to PRD §23
+
+npm install                    # dev tools for tests and builds (playwright-core, esbuild)
+npm test                       # unit + PRD acceptance + HTTP integration (239 tests)
+npm run test:e2e               # browser end-to-end (16 tests; needs Chromium: npx playwright-core install chromium)
+npm run verify                 # everything: syntax check, all tests, standalone build, E2E
 ```
+
+See **QA_REPORT.md** for test coverage and the defects found and fixed.
+Set `AGAPAY_DEMO=0` to disable demo controls (time travel, simulated providers, reset) on a shared server.
 
 The server has no runtime dependencies. State is saved to `data/agapay.json`. Delete that file, or use **Settings → Reset demo data**, to reseed.
 
@@ -42,7 +49,7 @@ server/server.js       HTTP JSON API + static UI, serialised writes, atomic file
 server/llm.js          optional Claude intent routing (classification only)
 public/                vanilla-JS UI (dashboard, vaults, budgets, payments, invoices & suppliers,
                        treasury, approvals, agents, ledger & reconciliation, exceptions & audit, settings, AI chat)
-test/engine.test.js    acceptance tests
+test/unit, acceptance, integration, e2e   255 automated tests (see QA_REPORT.md)
 ```
 
 Principles carried over from the PRD (§27):
