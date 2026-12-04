@@ -192,3 +192,20 @@ h3 { font-size: 13px; margin: 0 0 6px; color: var(--ink-2); text-transform: uppe
 .tabs button { border: 0; background: transparent; padding: 8px 12px; cursor: pointer; font-weight: 600; color: var(--ink-3); border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .tabs button.on { color: var(--brand); border-color: var(--brand); }
 .banner { background: var(--gold-soft); border-bottom: 1px solid #f0dfb8; color: #5b4310; padding: 7px 24px; font-size: 12.5px; }
+
+/* phones & small tablets */
+@media (max-width: 760px) {
+  .shell, .shell.chat-open { grid-template-columns: 1fr; background: none; }
+  .side { position: sticky; top: 0; z-index: 10; height: auto; flex-direction: row; overflow-x: auto; padding: 8px; gap: 2px; }
+  .logo { padding: 4px 8px; font-size: 15px; } .logo small, .side-foot { display: none; }
+  .nav-btn { white-space: nowrap; width: auto; padding: 7px 10px; }
+  .top { position: static; padding: 10px 14px; }
+  .content { padding: 16px 14px; }
+  .g2, .g3, .g4, .g-main { grid-template-columns: 1fr; }
+  .chat { position: fixed; inset: 0; width: auto; height: 100%; z-index: 40; }
+  .drawer { right: 8px; left: 8px; width: auto; }
+  .kv { grid-template-columns: 1fr 1fr 1fr; }
+  .modal-bg { padding: 8px; align-items: end; }
+  h1 { font-size: 20px; }
+}
+:focus-visible { outline: 2px solid var(--brand-2); outline-offset: 2px; }

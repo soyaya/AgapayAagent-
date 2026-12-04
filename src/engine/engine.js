@@ -2,14 +2,19 @@
 // The ledger is the source of truth; AI agents act only through the same commands as humans,
 // and every command passes the Financial Control Layer.
 import { ASSETS, assertAsset, assertAmount, format, bps } from './money.js';
+import { DomainError, assertDate } from './errors.js';
 
-export class DomainError extends Error {
-  constructor(code, message, details) {
-    super(message);
-    this.code = code;
-    this.details = details;
-  }
-}
+export { DomainError, assertDate };
+export const AGENT_ACTIONS = ['pay_obligation', 'pay', 'fund_vault'];
+const ENDPOINTS = {
+  // txn type -> [allowed source kinds, allowed destination kinds]
+  deposit: [['external'], ['operating', 'vault']],
+  refund: [['external'], ['operating']],
+  transfer: [['operating'], ['vault']],
+  vault_withdrawal: [['vault'], ['operating']],
+  payout: [['operating'], ['external']],
+  vault_payout: [['vault'], ['external']],
+};
 
 const DAY = 86400000;
 const iso = (ms) => new Date(ms).toISOString();
@@ -58,6 +63,13 @@ export class Engine {
   constructor(state) {
     this.s = state || emptyState();
     this.hooks = []; // post-event hooks (agents subscribe)
+    // Running debit/credit totals per ledger account (O(1) balances). Rebuilt from the journal on load.
+    this.rebuildBalanceCache();
+  }
+  rebuildBalanceCache() {
+    const totals = new Map(this.s.ledgerAccounts.map((l) => [l.id, { dr: 0, cr: 0 }]));
+    for (const je of this.s.journal) for (const l of je.lines) { const t = totals.get(l.gl); if (t) { t.dr += l.debit; t.cr += l.credit; } }
+    for (const l of this.s.ledgerAccounts) { const t = totals.get(l.id); l.dr = t.dr; l.cr = t.cr; }
   }
 
   // ---------- infrastructure ----------
@@ -102,6 +114,7 @@ export class Engine {
   }
   createAccount({ ownerType, ownerId, name, baseCurrency = 'NGN', assets }) {
     assertAsset(baseCurrency);
+    for (const a of assets || []) assertAsset(a);
     const acc = {
       id: this.id('acc'), ownerType, ownerId, name, baseCurrency,
       assets: assets || [baseCurrency],
@@ -129,12 +142,23 @@ export class Engine {
     if (!ROLE_PERMISSIONS[role]) throw new DomainError('INVALID_ROLE', `Unknown role ${role}`);
     const mine = this.s.memberships.find((m) => m.orgId === orgId && m.userId === actor.id);
     if (!mine || mine.role !== 'owner') throw new DomainError('FORBIDDEN', 'Only the organization owner can manage members');
+    if (role === 'owner') throw new DomainError('INVALID_ROLE', 'Ownership cannot be assigned through member management');
+    this.find('users', userId, 'User');
     const existing = this.s.memberships.find((m) => m.orgId === orgId && m.userId === userId);
+    if (existing && existing.role === 'owner') throw new DomainError('FORBIDDEN', "The owner's role cannot be changed; the organization must always have an owner");
     if (existing) existing.role = role; else this.s.memberships.push({ userId, orgId, role });
+    this.audit(actor, null, 'member.set', 'ok', `${userId} -> ${role}`);
     return { orgId, userId, role };
   }
   verifyIdentity(actor, { subject, id }) {
-    // Simulated KYC/KYB provider callback (PRD §18.1).
+    // Simulated KYC/KYB provider callback (PRD §18.1). A user may only complete their own
+    // verification, and only an organization's owner may complete its KYB.
+    if (!['user', 'org'].includes(subject)) throw new DomainError('VALIDATION', 'subject must be user or org');
+    if (actor && actor.type === 'agent') throw new DomainError('AGENT_FORBIDDEN', 'Agents cannot verify identities');
+    if (actor && actor.type === 'user') {
+      const ok = subject === 'user' ? actor.id === id : this.s.memberships.some((m) => m.orgId === id && m.userId === actor.id && m.role === 'owner');
+      if (!ok) throw new DomainError('FORBIDDEN', subject === 'user' ? 'You can only complete your own verification' : 'Only the organization owner can complete KYB');
+    }
     if (subject === 'user') this.find('users', id, 'User').kyc = 'verified';
     else this.find('organizations', id, 'Organization').kyb = 'verified';
     return { subject, id, status: 'verified' };
@@ -180,15 +204,14 @@ export class Engine {
   ledgerAccount(accountId, code, asset, type, name, vaultId) {
     let la = this.s.ledgerAccounts.find((l) => l.accountId === accountId && l.code === code && l.asset === asset);
     if (!la) {
-      la = { id: this.id('gl'), accountId, code, asset, type, name, vaultId };
+      la = { id: this.id('gl'), accountId, code, asset, type, name, vaultId, dr: 0, cr: 0 };
       this.s.ledgerAccounts.push(la);
     }
     return la;
   }
   glBalance(ledgerAccountId) {
     const la = this.find('ledgerAccounts', ledgerAccountId);
-    let dr = 0; let cr = 0;
-    for (const je of this.s.journal) for (const l of je.lines) if (l.gl === ledgerAccountId) { dr += l.debit; cr += l.credit; }
+    const dr = la.dr || 0; const cr = la.cr || 0;
     return la.type === 'asset' || la.type === 'expense' ? dr - cr : cr - dr;
   }
   post({ accountId, txnId, memo, lines }) {
@@ -201,22 +224,28 @@ export class Engine {
     }
     if (dr !== cr || dr === 0) throw new DomainError('LEDGER_UNBALANCED', `Journal does not balance (Dr ${dr} / Cr ${cr})`);
     if (assets.size !== 1) throw new DomainError('LEDGER', 'A journal entry must use a single asset');
-    // Asset accounts (operating, vaults) may never go negative.
-    for (const l of lines) {
-      const la = this.find('ledgerAccounts', l.gl);
-      if (la.type === 'asset' && this.glBalance(la.id) + l.debit - l.credit < 0) {
-        throw new DomainError('INSUFFICIENT_FUNDS', `${la.name} would go negative`);
-      }
+    // Net effect per ledger account must not push an asset account negative; all lines in one account.
+    const net = new Map();
+    for (const l of lines) net.set(l.gl, (net.get(l.gl) || 0) + l.debit - l.credit);
+    for (const [gl, delta] of net) {
+      const la = this.find('ledgerAccounts', gl);
+      if (la.accountId !== accountId) throw new DomainError('ISOLATION', 'Journal lines must belong to one financial account');
+      if (la.type === 'asset' && this.glBalance(gl) + delta < 0) throw new DomainError('INSUFFICIENT_FUNDS', `${la.name} would go negative`);
     }
     const je = { id: this.id('je'), accountId, txnId, memo, at: iso(this.now), asset: [...assets][0], lines };
     this.s.journal.push(je);
+    for (const l of lines) { const la = this.find('ledgerAccounts', l.gl); la.dr += l.debit; la.cr += l.credit; }
     return je;
   }
   trialBalance(accountId) {
+    // Recomputed independently from the journal, then compared with the running-balance cache.
+    const sums = new Map();
+    for (const je of this.s.journal) if (je.accountId === accountId) for (const x of je.lines) { const t = sums.get(x.gl) || { dr: 0, cr: 0 }; t.dr += x.debit; t.cr += x.credit; sums.set(x.gl, t); }
+    let cacheConsistent = true;
     const rows = this.s.ledgerAccounts.filter((l) => l.accountId === accountId).map((l) => {
-      let dr = 0; let cr = 0;
-      for (const je of this.s.journal) for (const x of je.lines) if (x.gl === l.id) { dr += x.debit; cr += x.credit; }
-      return { ...l, debits: dr, credits: cr, balance: this.glBalance(l.id) };
+      const { dr, cr } = sums.get(l.id) || { dr: 0, cr: 0 };
+      if (dr !== (l.dr || 0) || cr !== (l.cr || 0)) cacheConsistent = false;
+      return { ...l, debits: dr, credits: cr, balance: l.type === 'asset' || l.type === 'expense' ? dr - cr : cr - dr };
     });
     const byAsset = {};
     for (const r of rows) {
@@ -224,7 +253,7 @@ export class Engine {
       byAsset[r.asset].debits += r.debits; byAsset[r.asset].credits += r.credits;
     }
     const balanced = Object.values(byAsset).every((x) => x.debits === x.credits);
-    return { rows, byAsset, balanced };
+    return { rows, byAsset, balanced, cacheConsistent };
   }
 
   // ---------- balances ----------
@@ -282,19 +311,26 @@ export class Engine {
     assertAmount(p.target, 'target');
     if (p.target <= 0) throw new DomainError('VALIDATION', 'Target amount must be positive');
     if (!['date', 'amount', 'both'].includes(p.unlock)) throw new DomainError('VALIDATION', 'Unlock condition must be date, amount or both');
-    if (!p.targetDate || parseDate(p.targetDate) <= this.now) throw new DomainError('VALIDATION', 'Target date must be in the future');
-    const funding = p.funding || { method: 'manual' };
+    if (!String(p.name || '').trim()) throw new DomainError('VALIDATION', 'Vault name is required');
+    assertDate(p.targetDate, 'Target date');
+    if (parseDate(p.targetDate) <= this.now) throw new DomainError('VALIDATION', 'Target date must be in the future');
+    const funding = { ...(p.funding || { method: 'manual' }) };
+    if (!['manual', 'auto'].includes(funding.method)) throw new DomainError('VALIDATION', 'Funding method must be manual or auto');
     if (funding.method === 'auto') {
       if (!['daily', 'weekly', 'monthly'].includes(funding.frequency)) throw new DomainError('VALIDATION', 'Auto-funding needs daily, weekly or monthly');
       assertAmount(funding.amount, 'funding amount');
+      if (funding.amount <= 0) throw new DomainError('VALIDATION', 'Auto-funding amount must be positive');
       funding.nextRunAt = dateOf(this.now + DAY);
     }
+    const ffd = p.fundFromDepositsBps || 0;
+    if (!Number.isInteger(ffd) || ffd < 0 || ffd > 10000) throw new DomainError('VALIDATION', 'Deposit share must be between 0% and 100%');
     const payout = p.payout || { mode: 'none' };
-    if (payout.mode === 'recipient') this.find('recipients', payout.recipientId, 'Recipient');
+    if (!['none', 'self', 'recipient'].includes(payout.mode)) throw new DomainError('VALIDATION', 'Unknown payout mode');
+    if (payout.mode === 'recipient') this.ownRecipient(acc.id, payout.recipientId);
     const v = {
       id: this.id('vlt'), accountId: acc.id, name: p.name, purpose: p.purpose || '', asset: p.asset,
       target: p.target, targetDate: p.targetDate, unlock: p.unlock, funding, payout,
-      fundFromDeposits: { enabled: !!p.fundFromDepositsBps, bps: p.fundFromDepositsBps || 0 },
+      fundFromDeposits: { enabled: ffd > 0, bps: ffd },
       status: this.isVerified(acc) ? 'active' : 'pending_verification',
       reachedTargetAt: null, fundedAt: null, unlockedNotified: false, createdAt: iso(this.now), createdBy: actorLabel(actor),
       history: [{ at: iso(this.now), event: 'created', by: actorLabel(actor) }],
@@ -311,10 +347,16 @@ export class Engine {
     const ruleKeys = ['target', 'targetDate', 'unlock'];
     const touchesRules = ruleKeys.some((k) => k in changes);
     if (touchesRules && v.fundedAt) throw new DomainError('VAULT_IMMUTABLE', 'This vault is fully funded: its target and unlock conditions can no longer change');
+    if ('target' in changes) assertAmount(changes.target, 'target');
+    if ('targetDate' in changes) assertDate(changes.targetDate, 'Target date');
+    if ('unlock' in changes && !['date', 'amount', 'both'].includes(changes.unlock)) throw new DomainError('VALIDATION', 'Unlock condition must be date, amount or both');
+    if ('name' in changes && !String(changes.name || '').trim()) throw new DomainError('VALIDATION', 'Vault name is required');
+    if ('payout' in changes && changes.payout?.mode === 'recipient') this.ownRecipient(v.accountId, changes.payout.recipientId);
+    if ('funding' in changes || 'fundFromDeposits' in changes) throw new DomainError('VALIDATION', 'Funding schedules are set when the vault is created');
     if ('target' in changes && changes.target < v.target) throw new DomainError('VAULT_PROTECTED', 'The target can only be raised; lowering it would weaken an existing commitment');
     if ('targetDate' in changes && parseDate(changes.targetDate) < parseDate(v.targetDate)) throw new DomainError('VAULT_PROTECTED', 'The target date can only move later');
     if ('unlock' in changes && changes.unlock !== v.unlock && changes.unlock !== 'both') throw new DomainError('VAULT_PROTECTED', 'The unlock condition can only be tightened to "both"');
-    const allowed = ['name', 'purpose', 'funding', 'payout', 'fundFromDeposits', ...ruleKeys];
+    const allowed = ['name', 'purpose', 'payout', ...ruleKeys];
     for (const [k, val] of Object.entries(changes)) if (allowed.includes(k)) v[k] = val;
     v.history.push({ at: iso(this.now), event: 'updated', by: actorLabel(actor), changes });
     this.refreshVault(v);
@@ -332,8 +374,15 @@ export class Engine {
   }
 
   // ---------- recipients / suppliers ----------
+  ownRecipient(accountId, recipientId) {
+    const r = this.find('recipients', recipientId, 'Recipient');
+    if (r.accountId !== accountId) throw new DomainError('ISOLATION', 'Recipient belongs to a different account');
+    return r;
+  }
   addRecipient(actor, { accountId, name, bank, accountNumber, kind = 'supplier', network, address }) {
     const acc = this.requireAccess(actor, accountId, 'recipient.manage');
+    if (!String(name || '').trim()) throw new DomainError('VALIDATION', 'Recipient name is required');
+    if (network && network !== 'arbitrum') throw new DomainError('VALIDATION', 'Only Arbitrum is supported in this release');
     if (network) {
       if (!/^0x[0-9a-fA-F]{40}$/.test(address || '')) throw new DomainError('VALIDATION', 'Invalid EVM address');
     } else if (!/^\d{10}$/.test(accountNumber || '')) {
@@ -355,7 +404,10 @@ export class Engine {
     const acc = this.requireAccess(actor, p.accountId, 'obligation.manage');
     assertAsset(p.asset); assertAmount(p.amount);
     if (p.amount <= 0) throw new DomainError('VALIDATION', 'Amount must be positive');
-    if (p.recipientId) this.find('recipients', p.recipientId, 'Recipient');
+    if (!acc.assets.includes(p.asset)) throw new DomainError('ASSET', `Account does not hold ${p.asset}`);
+    if (!String(p.name || '').trim()) throw new DomainError('VALIDATION', 'Obligation name is required');
+    assertDate(p.dueDate, 'Due date');
+    if (p.recipientId) this.ownRecipient(acc.id, p.recipientId);
     const o = {
       id: this.id('obl'), accountId: acc.id, name: p.name, category: p.category || 'other', asset: p.asset,
       amount: p.amount, paid: 0, dueDate: p.dueDate, critical: !!p.critical, recipientId: p.recipientId || null,
@@ -374,7 +426,18 @@ export class Engine {
   }
 
   // ---------- budgets (PRD §8.1) ----------
+  validateCategories(categories) {
+    if (!Array.isArray(categories) || !categories.length) throw new DomainError('VALIDATION', 'A budget needs at least one category');
+    for (const c of categories) {
+      if (!String(c.name || '').trim()) throw new DomainError('VALIDATION', 'Every category needs a name');
+      assertAmount(c.planned, `planned amount for ${c.name}`);
+      if (c.planned < 0) throw new DomainError('VALIDATION', `Planned amount for ${c.name} cannot be negative`);
+      if (!['obligation', 'expense', 'savings', 'buffer'].includes(c.kind)) throw new DomainError('VALIDATION', `Unknown category kind ${c.kind}`);
+      if (!Number.isInteger(c.priority) || c.priority < 1) throw new DomainError('VALIDATION', 'Priority must be a positive integer');
+    }
+  }
   saveBudgetProposal(actor, p) {
+    this.validateCategories(p.categories);
     const acc = this.requireAccess(actor.type === 'agent' ? { type: 'system' } : actor, p.accountId, 'budget.manage');
     const b = {
       id: this.id('bud'), accountId: acc.id, name: p.name, asset: p.asset, periodStart: p.periodStart, periodEnd: p.periodEnd,
@@ -390,7 +453,8 @@ export class Engine {
     const b = this.find('budgets', budgetId, 'Budget');
     this.requireAccess(actor, b.accountId, 'budget.manage');
     if (b.status !== 'proposed') throw new DomainError('BUDGET', 'Only a proposed budget can be edited; create a new one instead');
-    if (amount != null) b.amount = assertAmount(amount);
+    if (amount != null) { b.amount = assertAmount(amount); if (amount < 0) throw new DomainError('VALIDATION', 'Budget amount cannot be negative'); }
+    if (categories) this.validateCategories(categories);
     if (categories) b.categories = categories.map((c, i) => ({ id: c.id || `cat_${i + 1}`, spent: 0, ...c }));
     if (b.categories.reduce((s, c) => s + c.planned, 0) > b.amount) throw new DomainError('VALIDATION', 'Planned categories exceed the budget amount');
     return b;
@@ -417,6 +481,7 @@ export class Engine {
   // ---------- allocation engine (PRD §8.2–8.6, Flow F) ----------
   runAllocation(accountId, asset, trigger = { kind: 'manual' }) {
     const acc = this.find('accounts', accountId);
+    if (!acc.assets.includes(asset)) throw new DomainError('ASSET', `Account does not hold ${asset}`);
     const horizon = acc.settings.upcomingHorizonDays;
     const today = parseDate(this.today);
     let free = Math.max(0, this.freeOperating(accountId, asset));
@@ -494,22 +559,30 @@ export class Engine {
     this.s.txnEvents.push({ id: this.id('tev'), txnId: txn.id, at: iso(this.now), status, note });
   }
   initiateTransaction(actor, p) {
-    if (p.idempotencyKey && this.s.idempotency[p.idempotencyKey]) {
-      return this.find('transactions', this.s.idempotency[p.idempotencyKey]); // no duplicate execution
-    }
     const acc = this.find('accounts', p.accountId, 'Account');
+    const scopedKey = p.idempotencyKey ? `${acc.id}:${p.idempotencyKey}` : null; // keys never collide across accounts
+    if (scopedKey && this.s.idempotency[scopedKey]) {
+      const prev = this.find('transactions', this.s.idempotency[scopedKey]);
+      const ends = (src, dst) => JSON.stringify([src?.kind, src?.id || null, dst?.kind, dst?.id || null]);
+      const same = prev.type === p.type && prev.asset === p.asset && prev.amount === p.amount && ends(prev.source, prev.destination) === ends(p.source, p.destination);
+      if (!same) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This idempotency key was already used for a different transaction');
+      return prev; // no duplicate execution
+    }
+    if (!ENDPOINTS[p.type]) throw new DomainError('VALIDATION', `Unknown transaction type ${p.type}`);
+    assertAsset(p.asset);
+    assertAmount(p.amount); // malformed requests are refused outright, never recorded
     const txn = {
       id: this.id('txn'), accountId: acc.id, type: p.type, asset: p.asset, amount: p.amount,
       network: p.asset === 'USDC' ? 'arbitrum' : null,
       source: p.source, destination: p.destination, initiator: actorLabel(actor), initiatorType: actor.type,
       obligationId: p.obligationId || null, budgetRef: p.budgetRef || null, memo: p.memo || '',
-      idempotencyKey: p.idempotencyKey || `auto:${this.now}:${(this.s.seq.txn || 0) + 1}`,
+      idempotencyKey: p.idempotencyKey || `auto:${(this.s.seq.txn || 0) + 1}`,
       authorization: null, status: 'initiated', providerRef: null, attempts: 0, earmarkUsed: 0, budgetEarmarkUsed: 0,
       createdAt: iso(this.now), settledAt: null, failureReason: null, linkedTxnId: p.linkedTxnId || null,
       mandateId: null,
     };
     this.s.transactions.unshift(txn);
-    this.s.idempotency[txn.idempotencyKey] = txn.id;
+    this.s.idempotency[`${acc.id}:${txn.idempotencyKey}`] = txn.id;
     this.event(txn, 'initiated', `by ${txn.initiator}`);
     try {
       this.validate(txn, actor);
@@ -532,6 +605,7 @@ export class Engine {
       txn.authorization = { method: auth.method, by: txn.initiator, at: iso(this.now), mandateId: auth.mandateId || null };
       txn.mandateId = auth.mandateId || null;
       this.execute(txn);
+      if (actor.type === 'agent' && txn.mandateId) this.find('mandates', txn.mandateId).failures = 0; // suspension counts consecutive failures
       this.audit(actor, acc.id, 'transaction.initiate', txn.status, txn.id);
     } catch (e) {
       if (!(e instanceof DomainError)) throw e;
@@ -548,6 +622,12 @@ export class Engine {
     if (!acc.assets.includes(txn.asset)) throw new DomainError('ASSET', `Account does not hold ${txn.asset}`);
     assertAmount(txn.amount);
     if (txn.amount <= 0) throw new DomainError('VALIDATION', 'Amount must be positive');
+    const [srcKinds, dstKinds] = ENDPOINTS[txn.type];
+    if (!txn.source || !srcKinds.includes(txn.source.kind)) throw new DomainError('VALIDATION', `A ${txn.type.replace('_', ' ')} must come from ${srcKinds.join(' or ')}`);
+    if (!txn.destination || !dstKinds.includes(txn.destination.kind)) throw new DomainError('VALIDATION', `A ${txn.type.replace('_', ' ')} must go to ${dstKinds.join(' or ')}`);
+    if (['deposit', 'refund'].includes(txn.type) && actor.type === 'agent') throw new DomainError('AGENT_FORBIDDEN', 'Agents cannot create inbound money');
+    if (txn.type === 'refund' && actor.type !== 'system') throw new DomainError('VALIDATION', 'Refunds are recorded through the refund workflow');
+    if (txn.destination.kind === 'external' && !txn.destination.id) throw new DomainError('VALIDATION', 'Choose a recipient');
     if (actor.type === 'user') {
       const perm = txn.type === 'deposit' ? 'deposit' : txn.source.kind === 'vault' ? 'withdraw' : txn.destination.kind === 'vault' ? 'deposit' : 'pay';
       if (!this.can(actor, acc, perm)) throw new DomainError('FORBIDDEN', `Your role cannot perform '${perm}'`);
@@ -804,13 +884,14 @@ export class Engine {
   }
   transfer(actor, { accountId, asset, amount, from, to, memo, idempotencyKey }) {
     return this.initiateTransaction(actor, {
-      accountId, type: from.kind === 'vault' ? 'vault_withdrawal' : 'transfer', asset, amount, source: from, destination: to, memo, idempotencyKey,
+      accountId, type: from?.kind === 'vault' ? 'vault_withdrawal' : 'transfer', asset, amount, source: from, destination: to, memo, idempotencyKey,
     });
   }
 
   // ---------- approvals ----------
   decideApproval(actor, { approvalId, decision, note }) {
     const ap = this.find('approvals', approvalId, 'Approval');
+    if (!['approve', 'reject'].includes(decision)) throw new DomainError('VALIDATION', 'Decision must be approve or reject');
     if (actor.type !== 'user') throw new DomainError('AGENT_FORBIDDEN', 'Only a human can approve or reject');
     const acc = this.requireAccess(actor, ap.accountId, 'approve');
     if (ap.status !== 'pending') throw new DomainError('APPROVAL', `Already ${ap.status}`);
@@ -856,9 +937,15 @@ export class Engine {
       status: p.status || 'active',
     };
     if (![1, 2, 3, 4].includes(fields.autonomy)) throw new DomainError('VALIDATION', 'Autonomy must be 1–4');
+    if (!['active', 'suspended'].includes(fields.status)) throw new DomainError('VALIDATION', 'Status must be active or suspended');
+    for (const a of fields.actions) if (!AGENT_ACTIONS.includes(a)) throw new DomainError('VALIDATION', `Unknown agent action ${a}`);
+    for (const k of ['maxPerTxn', 'dailyCap', 'monthlyCap']) for (const [asset, v] of Object.entries(fields[k])) { assertAsset(asset); assertAmount(v, k); if (v < 0) throw new DomainError('VALIDATION', `${k} cannot be negative`); }
+    if (fields.expiresAt) assertDate(fields.expiresAt, 'Expiry date');
+    if (fields.allowedRecipientIds) for (const r of fields.allowedRecipientIds) this.ownRecipient(acc.id, r);
     if (m) {
       m.history.push({ at: iso(this.now), by: actorLabel(actor), before: pick(m, Object.keys(fields)) });
       Object.assign(m, fields);
+      m.failures = 0;
     } else {
       m = { id: this.id('mdt'), accountId: acc.id, agentId: p.agentId, createdBy: actorLabel(actor), createdAt: iso(this.now), history: [], failures: 0, ...fields };
       this.s.mandates.push(m);
@@ -879,7 +966,11 @@ export class Engine {
   // ---------- exceptions ----------
   resolveException(actor, { exceptionId, note }) {
     const ex = this.find('exceptions', exceptionId, 'Exception');
-    if (actor.type === 'user') this.requireAccess(actor, ex.accountId, 'view');
+    if (actor.type === 'user') {
+      const acc = this.requireAccess(actor, ex.accountId, 'view');
+      if (!this.can(actor, acc, 'reconcile') && !this.can(actor, acc, 'approve')) throw new DomainError('FORBIDDEN', 'Only owners, directors and accountants can resolve exceptions');
+    }
+    if (ex.status !== 'open') throw new DomainError('EXCEPTION', 'Exception is already resolved');
     ex.status = 'resolved';
     ex.history.push({ at: iso(this.now), event: 'resolved', by: actorLabel(actor), note: note || '' });
     return ex;
@@ -887,6 +978,7 @@ export class Engine {
 
   // ---------- time & schedules ----------
   advanceTime(days = 1, runAgents) {
+    if (!Number.isInteger(days) || days < 1 || days > 90) throw new DomainError('VALIDATION', 'Days must be a whole number from 1 to 90');
     const log = [];
     for (let i = 0; i < days; i++) {
       this.s.clockMs += DAY;

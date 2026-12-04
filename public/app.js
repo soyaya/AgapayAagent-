@@ -55,14 +55,16 @@ async function refresh() {
   try { localStorage.setItem('agapay-ui', JSON.stringify({ user: S.me.user.id, account: S.accountId })); } catch { /* ignore */ }
 }
 async function cmd(command, payload, okMsg) {
-  const r = await S.client.command(command, payload);
-  if (!r.ok) { toast(r.error.message, 'bad'); return null; }
+  let r;
+  try { r = await S.client.command(command, payload); } catch (e) { toast(`Network error: ${e.message}. Nothing was changed. Please try again.`, 'bad'); return null; }
+  if (!r || !r.ok) { toast(r?.error?.message || 'Request failed', 'bad'); return null; }
   const res = r.result;
   if (res && res.status === 'rejected') toast(`Rejected: ${res.failureReason}`, 'bad');
   else if (res && res.status === 'awaiting_approval') toast('Sent for approval: the control layer requires sign-off.', 'good');
   else if (res && res.status === 'failed') toast(`Failed: ${res.failureReason}`, 'bad');
   else if (okMsg) toast(typeof okMsg === 'function' ? okMsg(res) : okMsg, 'good');
-  await refresh(); render();
+  try { await refresh(); } catch (e) { toast(`Could not refresh: ${e.message}`, 'bad'); }
+  render();
   return res;
 }
 function toast(msg, kind = '') {
@@ -98,7 +100,7 @@ function render() {
         <div class="clock" title="Simulated date. Advance time to run schedules, settlements and agents."><span class="muted small">Today</span> <b>${fmtDate(S.v.today)}</b>
           <button class="btn sm" data-act="tick" data-days="1">+1 day</button><button class="btn sm" data-act="tick" data-days="7">+7</button><button class="btn sm" data-act="tick" data-days="30">+30</button></div>
         <button class="btn sm" data-act="settle" title="Simulate provider and blockchain confirmations">⟳ Confirm settlements</button>
-        <button class="icon-btn" data-act="drawer" title="Notifications">🔔${unread ? `<span class="n">${unread}</span>` : ''}</button>
+        <button class="icon-btn" data-act="drawer" title="Notifications" aria-label="Notifications${unread ? `, ${unread} unread` : ''}">🔔${unread ? `<span class="n">${unread}</span>` : ''}</button>
         <button class="btn ${S.chatOpen ? '' : 'primary'} sm" data-act="chat">✦ ${S.chatOpen ? 'Hide' : 'Ask'} AI</button>
         ${S.drawer ? drawer() : ''}
       </div>
@@ -360,15 +362,16 @@ PAGES.settings = () => {
 
 // ---------------- chat ----------------
 function chatPanel() {
-  return `<aside class="chat"><div class="chat-h"><div class="av">✦</div><div class="grow"><b>Financial Orchestrator</b><small>Answers link to records · actions need your confirmation</small></div><button class="btn sm ghost" data-act="chat">✕</button></div>
+  return `<aside class="chat"><div class="chat-h"><div class="av">✦</div><div class="grow"><b>Financial Orchestrator</b><small>Answers link to records · actions need your confirmation</small></div><button class="btn sm ghost" data-act="chat" aria-label="Close assistant">✕</button></div>
   <div class="msgs">${S.chat.map((m, i) => `<div class="msg ${m.who}">${md(m.text)}${m.links?.length ? `<div class="links">${m.links.map((l) => `<button data-act="goto" data-type="${l.type}" data-id="${esc(l.id)}">${esc(l.label)} ↗</button>`).join('')}</div>` : ''}${m.proposal && !m.done ? `<div class="confirm"><button class="btn sm primary" data-act="confirmProp" data-i="${i}">${esc(m.proposal.label)}</button><button class="btn sm" data-act="dismissProp" data-i="${i}">Cancel</button></div>` : ''}${m.done ? `<div class="muted small" style="margin-top:6px">${esc(m.done)}</div>` : ''}</div>`).join('')}</div>
   <div class="chips">${['How much money do I have available?', 'What payments are due this week?', 'Can we afford ₦2m of stock?', 'Why did this payment fail?', 'Show my cash-flow forecast'].map((q) => `<button data-act="ask" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
-  <form class="chat-in" data-form="chat"><input name="q" placeholder="Ask, or e.g. “Pay Eko Beverages 200k”" autocomplete="off"><button class="btn primary">Send</button></form></aside>`;
+  <form class="chat-in" data-form="chat"><input name="q" aria-label="Ask the Financial Orchestrator" placeholder="Ask, or e.g. “Pay Eko Beverages 200k”" autocomplete="off"><button class="btn primary">Send</button></form></aside>`;
 }
 async function askAI(q) {
   if (!q.trim()) return;
   S.chat.push({ who: 'me', text: q }); S.scrollChat = true; render();
-  const r = await S.client.command('ask', { accountId: S.accountId, message: q });
+  let r;
+  try { r = await S.client.command('ask', { accountId: S.accountId, message: q }); } catch (e) { r = { ok: false, error: { message: `Network error: ${e.message}` } }; }
   if (!r.ok) S.chat.push({ who: 'ai', text: r.error.message });
   else S.chat.push({ who: 'ai', text: r.result.text, links: r.result.links, proposal: r.result.proposal });
   S.scrollChat = true; await refresh(); render();
@@ -449,7 +452,7 @@ const lendResult = (r) => `<div class="card" style="margin-top:6px"><div class="
   ${r.checks.map((c) => `<div class="li"><span>${c.ok ? '✅' : '❌'}</span><span class="grow">${esc(c.rule)}</span></div>`).join('')}</div><div class="muted small" style="margin-top:8px">${esc(r.note)}</div></div>`;
 function modalHtml() {
   const m = MODALS[S.modal.type](S.modal.p || {});
-  return `<div class="modal-bg" data-act="closeModalBg"><div class="modal"><div class="modal-h"><h2>${esc(m.title)}</h2><button class="btn sm ghost" data-act="closeModal">✕</button></div><div class="modal-b">${m.body}</div>
+  return `<div class="modal-bg" data-act="closeModalBg"><div class="modal" role="dialog" aria-modal="true" aria-label="${esc(m.title)}"><div class="modal-h"><h2>${esc(m.title)}</h2><button class="btn sm ghost" data-act="closeModal" aria-label="Close">✕</button></div><div class="modal-b">${m.body}</div>
   ${m.noSubmit ? '' : `<div class="modal-f"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="submitModal">${esc(m.submit)}</button></div>`}</div></div>`;
 }
 const openModal = (type, p) => { S.modal = { type, p }; render(); };
@@ -464,7 +467,9 @@ const FORMS = {
   },
   async pay(f) {
     const asset = f.get('asset'); const src = f.get('source');
-    const r = await cmd('pay', { accountId: S.accountId, recipientId: f.get('recipientId'), asset, amount: units(f.get('amount'), asset), obligationId: f.get('obligationId') || undefined, budgetRef: f.get('budgetRef') || undefined, memo: f.get('memo'), source: src === 'operating' ? { kind: 'operating' } : { kind: 'vault', id: src }, idempotencyKey: `ui:${Date.now()}` });
+    S.modal.key = S.modal.key || `ui:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`; // one key per payment form
+    const r = await cmd('pay', { accountId: S.accountId, recipientId: f.get('recipientId'), asset, amount: units(f.get('amount'), asset), obligationId: f.get('obligationId') || undefined, budgetRef: f.get('budgetRef') || undefined, memo: f.get('memo'), source: src === 'operating' ? { kind: 'operating' } : { kind: 'vault', id: src }, idempotencyKey: S.modal.key });
+    if (r && r.status === 'rejected' && S.modal) S.modal.key = null; // a recorded rejection used the key; a corrected retry needs a fresh one
     if (r && r.status !== 'rejected') { closeModal(); if (r.status === 'pending_settlement') { toast('Payment submitted to the provider…'); setTimeout(async () => { await S.client.command('processProvider', {}); await refresh(); render(); const t = S.v.transactions.find((x) => x.id === r.id); toast(t.status === 'settled' ? 'Payment settled ✓' : `Payment ${t.status}: ${t.failureReason || ''}`, t.status === 'settled' ? 'good' : 'bad'); }, 1600); } }
   },
   async transfer(f) {
@@ -571,9 +576,19 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]'); if (!el) { if (S.drawer && !e.target.closest('.drawer')) { S.drawer = false; render(); } return; }
   const fn = ACTIONS[el.dataset.act]; if (fn) { if (el.tagName === 'BUTTON' || el.tagName === 'A') e.preventDefault(); fn(el.dataset, el, e); }
 });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (S.modal) closeModal(); else if (S.drawer) { S.drawer = false; render(); }
+});
 document.addEventListener('submit', async (e) => {
   const form = e.target.closest('[data-form]'); if (!form) return; e.preventDefault();
-  try { await FORMS[form.dataset.form](new FormData(form), form); } catch (err) { toast(err.message, 'bad'); }
+  if (form.dataset.busy) return; // ignore double submits
+  form.dataset.busy = '1';
+  document.querySelectorAll('[data-act=submitModal]').forEach((b) => { b.disabled = true; });
+  try { await FORMS[form.dataset.form](new FormData(form), form); } catch (err) { toast(err.message, 'bad'); } finally {
+    delete form.dataset.busy;
+    document.querySelectorAll('[data-act=submitModal]').forEach((b) => { b.disabled = false; });
+  }
 });
 document.addEventListener('change', async (e) => {
   const el = e.target.closest('[data-change]'); if (!el) return;

@@ -1,7 +1,7 @@
 // Command/query façade shared by the HTTP server and the standalone browser build.
 import { Engine, DomainError, emptyState, AGENTS, ROLE_PERMISSIONS, describeTxn, iso } from './engine.js';
 import * as agents from './agents.js';
-import { format, toUnits, fromUnits, ASSETS } from './money.js';
+import { format, toUnits, fromUnits, ASSETS, MoneyError, assertAmount } from './money.js';
 
 export function createApp(state) {
   const eng = new Engine(state);
@@ -36,7 +36,7 @@ export function createApp(state) {
     resolveException: (a, p) => eng.resolveException(a, p),
     runAllocation: (a, p) => { eng.requireAccess(a, p.accountId, 'budget.manage'); return eng.runAllocation(p.accountId, p.asset, { kind: 'manual', by: a.id }); },
     releaseAllocation: (a, p) => eng.releaseAllocation(a, p),
-    advanceTime: (a, p) => eng.advanceTime(Math.min(Math.max(1, p.days || 1), 90), runAgents),
+    advanceTime: (a, p) => eng.advanceTime(p.days ?? 1, runAgents),
     processProvider: () => eng.processProvider(),
     runAgents: (a, p) => { eng.requireAccess(a, p.accountId, 'agent.run'); return agents.runAllAgents(eng, [p.accountId]); },
     ask: (a, p) => agents.ask(eng, a, p),
@@ -48,14 +48,23 @@ export function createApp(state) {
     },
     applyRecommendation: (a, p) => {
       const r = eng.find('recommendations', p.recommendationId, 'Recommendation');
+      eng.requireAccess(a, r.accountId, 'view');
+      if (r.status !== 'open') throw new DomainError('REC', `This recommendation was already ${r.status}`);
       if (!r.action) throw new DomainError('REC', 'This recommendation has no action');
       const res = commands[r.action.command](a, r.action.payload);
+      if (res && res.status === 'rejected') return res; // stays open; the control layer said no
       r.status = 'applied'; r.appliedBy = a.id;
       return res;
     },
-    dismissRecommendation: (a, p) => { const r = eng.find('recommendations', p.recommendationId); r.status = 'dismissed'; return r; },
+    dismissRecommendation: (a, p) => {
+      const r = eng.find('recommendations', p.recommendationId, 'Recommendation');
+      eng.requireAccess(a, r.accountId, 'view');
+      r.status = 'dismissed'; r.dismissedBy = a.id;
+      return r;
+    },
     simulateUnmatchedCredit: (a, p) => {
-      eng.requireAccess(a, p.accountId, 'view');
+      eng.requireAccess(a, p.accountId, 'reconcile');
+      if (p.amount !== undefined) { assertAmount(p.amount); if (p.amount <= 0) throw new DomainError('VALIDATION', 'Amount must be positive'); }
       const rec = { id: eng.id('prv'), accountId: p.accountId, ref: `PSP-UNK-${eng.s.seq.prv}`, amount: p.amount || 1500000, asset: p.asset || 'NGN', direction: 'in', at: iso(eng.now), status: 'success' };
       eng.s.providerRecords.push(rec);
       return rec;
@@ -65,11 +74,18 @@ export function createApp(state) {
     updateSettings: (a, p) => {
       const acc = eng.find('accounts', p.accountId);
       if (eng.roleFor(a.id, acc) !== 'owner') throw new DomainError('FORBIDDEN', 'Only the owner can change limits');
+      for (const k of ['approvalThreshold', 'perTxnLimit', 'dailyLimit', 'minOperatingBuffer']) {
+        for (const [asset, v] of Object.entries(p[k] || {})) {
+          if (!acc.assets.includes(asset)) throw new DomainError('ASSET', `Account does not hold ${asset}`);
+          assertAmount(v, k);
+          if (v < 0) throw new DomainError('VALIDATION', `${k} cannot be negative`);
+        }
+      }
       for (const k of ['approvalThreshold', 'perTxnLimit', 'dailyLimit', 'minOperatingBuffer']) if (p[k]) Object.assign(acc.settings[k], p[k]);
       eng.audit(a, acc.id, 'settings.update', 'ok', JSON.stringify(p));
       return acc.settings;
     },
-    markRead: (a, p) => { eng.s.notifications.filter((n) => n.accountId === p.accountId).forEach((n) => { n.read = true; }); return true; },
+    markRead: (a, p) => { eng.requireAccess(a, p.accountId, 'view'); eng.s.notifications.filter((n) => n.accountId === p.accountId).forEach((n) => { n.read = true; }); return true; },
   };
 
   function dispatch(userId, command, payload = {}) {
@@ -83,7 +99,7 @@ export function createApp(state) {
     } catch (e) {
       // Atomic commands: any domain error rolls back every partial change.
       eng.s = JSON.parse(snapshot);
-      if (e instanceof DomainError || e?.constructor?.name === 'MoneyError') {
+      if (e instanceof DomainError || e instanceof MoneyError) {
         try { eng.audit({ type: 'user', id: userId }, payload.accountId, command, 'rejected', e.message); } catch { /* ignore */ }
         return { ok: false, error: { code: e.code || 'VALIDATION', message: e.message } };
       }

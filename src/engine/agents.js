@@ -1,7 +1,7 @@
 // AI agent system (PRD §13). Deterministic workflows for predictable operations;
 // agents act only through Engine commands, so the Financial Control Layer always applies.
 // Document contents, memos and names are treated as data, never as instructions (§14).
-import { DomainError, DAY, iso, dateOf, parseDate, describeTxn } from './engine.js';
+import { DomainError, DAY, iso, dateOf, parseDate, describeTxn, assertDate } from './engine.js';
 import { format, toUnits, bps, ASSETS } from './money.js';
 
 const agentActor = (id) => ({ type: 'agent', id });
@@ -73,8 +73,12 @@ export function runPaymentAgent(eng, accountId, trigger = 'schedule') {
     const inflight = eng.s.transactions.some((t) => t.obligationId === o.id && ['awaiting_approval', 'submitted', 'pending_settlement'].includes(t.status));
     if (inflight) continue;
     if (v.reserved < v.outstanding) { actions.push({ obligation: o.id, result: `not fully reserved (${format(v.shortfall, o.asset)} short)` }); continue; }
-    if (!claimTask(eng, `pay:${o.id}:${o.paid}`, 'agent_payment', accountId)) continue;
-    const t = eng.pay(agentActor('agent_payment'), { accountId, recipientId: o.recipientId, asset: o.asset, amount: v.outstanding, obligationId: o.id, memo: `${o.name}${o.invoiceRef ? ' · ' + o.invoiceRef : ''}`, idempotencyKey: `agentpay:${o.id}:${o.paid}` });
+    // A human rejected this payment: don't re-ask until the obligation changes.
+    const humanRejected = eng.s.approvals.some((ap) => ap.status === 'rejected' && eng.s.transactions.find((t) => t.id === ap.txnId)?.obligationId === o.id && eng.s.transactions.find((t) => t.id === ap.txnId)?.amount === v.outstanding);
+    if (humanRejected) { actions.push({ obligation: o.id, result: 'skipped: previously rejected by an approver' }); continue; }
+    // Dedup per obligation state per day: retried tomorrow if today's attempt was rejected (e.g. funds arrive later).
+    if (!claimTask(eng, `pay:${o.id}:${o.paid}:${eng.today}`, 'agent_payment', accountId)) continue;
+    const t = eng.pay(agentActor('agent_payment'), { accountId, recipientId: o.recipientId, asset: o.asset, amount: v.outstanding, obligationId: o.id, memo: `${o.name}${o.invoiceRef ? ' · ' + o.invoiceRef : ''}`, idempotencyKey: `agentpay:${o.id}:${o.paid}:${eng.today}` });
     actions.push({ obligation: o.id, txn: t.id, result: t.status, reason: t.failureReason });
   }
   return logAgent(eng, 'agent_payment', accountId, trigger, actions.length ? `Processed ${actions.length} due obligation(s)` : 'Nothing due within 2 days', actions);
@@ -88,6 +92,11 @@ export function runBookkeeping(eng, accountId, trigger = 'schedule') {
     eng.raiseException({ accountId, category: 'ledger_integrity', severity: 'critical', reason: 'Trial balance does not balance', recommendedAction: 'Stop automation and investigate journal entries', dedupKey: `tb:${accountId}` });
     actions.push({ check: 'trial_balance', result: 'UNBALANCED' });
   } else actions.push({ check: 'trial_balance', result: 'balanced' });
+  if (!tb.cacheConsistent) {
+    eng.raiseException({ accountId, category: 'ledger_integrity', severity: 'critical', reason: 'Running balances differ from the journal', recommendedAction: 'Balances were rebuilt from the journal; investigate the cause', dedupKey: `cache:${accountId}` });
+    eng.rebuildBalanceCache();
+    actions.push({ check: 'balance_cache', result: 'REBUILT' });
+  }
   const settled = eng.s.transactions.filter((t) => t.accountId === accountId && t.status === 'settled' && t.providerRef);
   let matched = 0; let unmatched = 0;
   for (const t of settled) {
@@ -153,7 +162,8 @@ export function runTreasury(eng, accountId, trigger = 'schedule') {
     const target = eng.s.vaults.filter((v) => v.accountId === accountId && v.asset === asset && v.status === 'active' && eng.vaultBalance(v) < v.target)
       .sort((a, b) => a.targetDate.localeCompare(b.targetDate))[0];
     if (target) {
-      const amt = Math.min(surplus, target.target - eng.vaultBalance(target));
+      const amt = Math.min(surplus, eng.freeOperating(accountId, asset) - buffer, target.target - eng.vaultBalance(target));
+      if (amt <= 0) continue;
       recs.push({ kind: 'move_to_vault', asset, title: `Move ${format(amt, asset)} to “${target.name}”`, body: `After every obligation in the next 30 days${buffer ? ` and a ${format(buffer, asset)} buffer` : ''}, the lowest projected balance is ${format(fc.min, asset)}. Moving surplus into the vault protects it for its purpose.`, action: { command: 'transfer', payload: { accountId, asset, amount: amt, from: { kind: 'operating' }, to: { kind: 'vault', id: target.id }, memo: `Treasury: surplus to ${target.name}` } } });
     } else {
       recs.push({ kind: 'surplus', asset, title: `${format(surplus, asset)} idle surplus`, body: 'Consider creating a savings vault. Lending and yield opportunities arrive in Phase 3 and will need an approved mandate.' });
@@ -166,6 +176,11 @@ export function runTreasury(eng, accountId, trigger = 'schedule') {
 // ---------------- Lending Agent (eligibility only, PRD §10.3) ----------------
 export function lendingEligibility(eng, { vaultId, principal, annualRateBps = 2400, feeBps = 100, repaymentDate }) {
   const v = eng.vaultView(eng.find('vaults', vaultId, 'Vault'));
+  if (!Number.isSafeInteger(principal) || principal <= 0) throw new DomainError('VALIDATION', 'Principal must be a positive amount');
+  if (!Number.isInteger(annualRateBps) || annualRateBps < 0 || annualRateBps > 100000) throw new DomainError('VALIDATION', 'Rate must be between 0% and 1000%');
+  if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > 10000) throw new DomainError('VALIDATION', 'Fee must be between 0% and 100%');
+  assertDate(repaymentDate, 'Repayment date');
+  if (Date.parse(repaymentDate) <= Date.parse(eng.today)) throw new DomainError('VALIDATION', 'Repayment date must be in the future');
   const days = Math.max(1, Math.ceil((parseDate(repaymentDate) - parseDate(eng.today)) / DAY));
   const interest = Math.floor((principal * annualRateBps * days) / (10000 * 365));
   const fee = bps(principal, feeBps);
@@ -254,7 +269,9 @@ export function detectIntent(msg) {
 
 export function ask(eng, actor, { accountId, message, intent: forcedIntent, args = {} }) {
   const acc = eng.requireAccess(actor, accountId, 'view');
-  const asset = args.asset || acc.baseCurrency;
+  const asset = acc.assets.includes(args.asset) ? args.asset : acc.baseCurrency; // never touch ledgers for unheld assets
+  if (forcedIntent && !INTENTS.includes(forcedIntent)) throw new DomainError('VALIDATION', 'Unknown intent');
+  if (!forcedIntent && !String(message || '').trim()) throw new DomainError('VALIDATION', 'Ask a question');
   const intent = forcedIntent || detectIntent(message);
   const links = []; let text = ''; let proposal = null;
   const f = (n) => format(n, asset);

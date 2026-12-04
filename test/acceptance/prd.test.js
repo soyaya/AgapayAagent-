@@ -1,8 +1,8 @@
 // Acceptance tests mapped to PRD §23 (FR-01 … FR-20) and the golden vault rules (§7.4).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { seedDemo, createApp, toUnits } from '../src/engine/api.js';
-import { emptyState } from '../src/engine/engine.js';
+import { seedDemo, createApp, toUnits } from '../../src/engine/api.js';
+import { emptyState } from '../../src/engine/engine.js';
 
 const N = (x) => toUnits(x, 'NGN');
 function setup() {
