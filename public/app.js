@@ -2,7 +2,7 @@
 import { remoteClient, localClient } from './client.js';
 import { format, toUnits, fromUnits, ASSETS } from '../src/engine/money.js';
 
-const S = { client: null, me: null, accountId: null, v: null, page: 'dashboard', chat: [], chatOpen: true, modal: null, drawer: false, txnFilter: 'all' };
+const S = { client: null, me: null, accountId: null, v: null, page: 'dashboard', chat: [], chatOpen: window.innerWidth > 1100 /* full-screen on phones, so closed by default */, modal: null, drawer: false, txnFilter: 'all' };
 const $root = document.getElementById('root');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fm = (n, a) => esc(format(n, a));
@@ -172,7 +172,7 @@ function mountCharts() {
 
 // ---------------- pages ----------------
 const PAGES = {};
-const header = (title, sub, actions = '') => `<div style="display:flex;align-items:flex-end;gap:12px;margin-bottom:20px"><div style="flex:1"><h1>${title}</h1><p class="sub" style="margin:0">${sub}</p></div>${actions}</div>`;
+const header = (title, sub, actions = '') => `<div class="page-h"><div class="page-h-t"><h1>${title}</h1><p class="sub" style="margin:0">${sub}</p></div>${actions ? `<div class="page-h-a">${actions}</div>` : ''}</div>`;
 
 PAGES.dashboard = () => {
   const b = S.v.balances.find((x) => x.asset === base()) || S.v.balances[0];
@@ -457,7 +457,8 @@ function modalHtml() {
 }
 const openModal = (type, p) => { S.modal = { type, p }; render(); };
 const closeModal = () => { S.modal = null; render(); };
-const units = (v, a) => toUnits(String(v || '0'), a);
+const units = (v, a) => toUnits(v ?? '', a); // required amounts: empty → 'Amount is required'
+const unitsOr0 = (v, a) => (String(v ?? '').trim() === '' ? 0 : toUnits(v, a)); // optional caps/limits
 
 const FORMS = {
   async deposit(f) {
@@ -505,7 +506,7 @@ const FORMS = {
   },
   async mandate(f, el) {
     const A = base();
-    if (await cmd('setMandate', { accountId: S.accountId, agentId: el.dataset.id, autonomy: Number(f.get('autonomy')), status: f.get('status'), actions: ['pay_obligation', 'pay', 'fund_vault'].filter((x) => f.get('act_' + x)), maxPerTxn: { [A]: units(f.get('maxPerTxn'), A) }, dailyCap: { [A]: units(f.get('dailyCap'), A) }, monthlyCap: { [A]: units(f.get('monthlyCap'), A) }, escalateOutsideMandate: true }, 'Mandate saved')) closeModal();
+    if (await cmd('setMandate', { accountId: S.accountId, agentId: el.dataset.id, autonomy: Number(f.get('autonomy')), status: f.get('status'), actions: ['pay_obligation', 'pay', 'fund_vault'].filter((x) => f.get('act_' + x)), maxPerTxn: { [A]: unitsOr0(f.get('maxPerTxn'), A) }, dailyCap: { [A]: unitsOr0(f.get('dailyCap'), A) }, monthlyCap: { [A]: unitsOr0(f.get('monthlyCap'), A) }, escalateOutsideMandate: true }, 'Mandate saved')) closeModal();
   },
   async lend(f, el) {
     const v = byId('vaults', el.dataset.id);
@@ -515,7 +516,7 @@ const FORMS = {
   },
   async limits(f) {
     const p = { accountId: S.accountId };
-    for (const [k, val] of f.entries()) { const [field, a] = k.split('.'); p[field] = p[field] || {}; p[field][a] = units(val, a); }
+    for (const [k, val] of f.entries()) { const [field, a] = k.split('.'); p[field] = p[field] || {}; p[field][a] = unitsOr0(val, a); }
     await cmd('updateSettings', p, 'Limits saved');
   },
   async chat(f) { await askAI(f.get('q')); },
@@ -523,7 +524,7 @@ const FORMS = {
 
 // ---------------- events ----------------
 const ACTIONS = {
-  nav: (d) => { S.page = d.id; S.drawer = false; render(); window.scrollTo(0, 0); },
+  nav: (d) => { S.page = d.id; S.drawer = false; if (window.innerWidth <= 760) S.chatOpen = false; render(); window.scrollTo(0, 0); },
   chat: () => { S.chatOpen = !S.chatOpen; render(); },
   drawer: () => { S.drawer = !S.drawer; render(); },
   markRead: () => cmd('markRead', { accountId: S.accountId }),

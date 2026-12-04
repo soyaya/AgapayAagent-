@@ -5,8 +5,14 @@
   "type": "module",
   "scripts": {
     "start": "node server/server.js",
-    "test": "node --test test/*.test.js",
-    "build:standalone": "node scripts/build-standalone.js"
+    "check": "node scripts/check.js",
+    "test:unit": "node --test test/unit/*.test.js",
+    "test:acceptance": "node --test test/acceptance/*.test.js",
+    "test:integration": "node --test test/integration/*.test.js",
+    "test:e2e": "node --test --test-concurrency=1 test/e2e/*.test.js",
+    "test": "npm run test:unit && npm run test:acceptance && npm run test:integration",
+    "build:standalone": "node scripts/build-standalone.js",
+    "verify": "npm run check && npm test && npm run build:standalone && npm run test:e2e"
   },
   "engines": {
     "node": ">=18"

@@ -193,6 +193,10 @@ h3 { font-size: 13px; margin: 0 0 6px; color: var(--ink-2); text-transform: uppe
 .tabs button.on { color: var(--brand); border-color: var(--brand); }
 .banner { background: var(--gold-soft); border-bottom: 1px solid #f0dfb8; color: #5b4310; padding: 7px 24px; font-size: 12.5px; }
 
+.page-h { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+.page-h-t { flex: 1 1 320px; min-width: 0; }
+.page-h-a { display: flex; gap: 8px; flex-wrap: wrap; }
+.card-h { flex-wrap: wrap; }
 /* phones & small tablets */
 @media (max-width: 760px) {
   .shell, .shell.chat-open { grid-template-columns: 1fr; background: none; }
