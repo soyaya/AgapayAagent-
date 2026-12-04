@@ -19,14 +19,15 @@ const name = args.name || 'network';
 if (!rpc || !key) { console.error('Set RPC_URL (or --rpc) and DEPLOYER_PRIVATE_KEY'); process.exit(1); }
 
 const provider = new ethers.JsonRpcProvider(rpc);
-const signer = new ethers.Wallet(key, provider);
+const wallet = new ethers.Wallet(key, provider);
+const signer = new ethers.NonceManager(wallet); signer.address = wallet.address;
 const net = await provider.getNetwork();
-const bal = await provider.getBalance(signer.address);
-console.log(`Deploying to chain ${net.chainId} from ${signer.address} (balance ${ethers.formatEther(bal)} ETH)`);
+const bal = await provider.getBalance(wallet.address);
+console.log(`Deploying to chain ${net.chainId} from ${wallet.address} (balance ${ethers.formatEther(bal)} ETH)`);
 if (bal === 0n) { console.error('Deployer has no ETH for gas. Fund it from a faucet first.'); process.exit(1); }
 
-const out = await deployAgapay(signer, { usdc: args.usdc, operator: process.env.OPERATOR_ADDRESS || signer.address, lendingDesk: process.env.LENDING_DESK_ADDRESS || process.env.OPERATOR_ADDRESS || signer.address });
+const out = await deployAgapay(signer, { usdc: args.usdc, operator: process.env.OPERATOR_ADDRESS || wallet.address, lendingDesk: process.env.LENDING_DESK_ADDRESS || process.env.OPERATOR_ADDRESS || wallet.address });
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '../deployments');
 fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ name, rpc: rpc.replace(/\/\/[^/]*@/, '//***@'), ...out }, null, 2));
-console.log(`\nSaved deployments/${name}.json\n\nServer environment:\n  AGAPAY_MODE=live\n  CHAIN_RPC_URL=${rpc}\n  TREASURY_ADDRESS=${out.contracts.AgapayTreasury}\n  ATTESTATIONS_ADDRESS=${out.contracts.AgapayAttestations || ''}\n  CHAIN_START_BLOCK=${out.startBlock}\n  OPERATOR_PRIVATE_KEY=<operator key>`);
+console.log(`\nSaved deployments/${name}.json\n\nServer environment:\n  AGAPAY_MODE=live\n  CHAIN_RPC_URL=${rpc}\n  TREASURY_ADDRESS=${out.contracts.AgapayTreasury}\n  ATTESTATIONS_ADDRESS=${out.contracts.AgapayAttestations || ''}\n  POOL_ADDRESS=${out.contracts.AgapayLendingPool || ''}\n${args.usdc ? '' : '  CHAIN_TEST_FAUCET=1\n'}  CHAIN_START_BLOCK=${out.startBlock}\n  OPERATOR_PRIVATE_KEY=<operator key>`);

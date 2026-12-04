@@ -6,7 +6,7 @@
 //   - receivables (customers & invoices), payroll runs, departments & branches
 // All chain/provider effects enter the engine only through *system* commands issued by the server
 // after it has verified the evidence (signatures, receipts, confirmations).
-import { DomainError, assertDate, iso, dateOf, parseDate, DAY, describeTxn, ROLE_PERMISSIONS } from './engine.js';
+import { DomainError, assertDate, iso, dateOf, parseDate, DAY, describeTxn, ROLE_PERMISSIONS, screenHit } from './engine.js';
 import { format, assertAmount, assertAsset, ASSETS } from './money.js';
 
 const SYS = { type: 'system', id: 'live' };
@@ -77,7 +77,7 @@ export const liveMethods = {
     if (!/^\d{4}$/.test(bvnLast4 || '') || !/^\d{4}$/.test(ninLast4 || '')) throw new DomainError('VALIDATION', 'BVN and NIN are required');
     if (!/^(\+?234|0)\d{10}$/.test(String(phone || '').replace(/\s/g, ''))) throw new DomainError('VALIDATION', 'Enter a Nigerian phone number');
     if (String(address || '').trim().length < 8) throw new DomainError('VALIDATION', 'Residential address is required');
-    u.kycSubmission = { fullName, dateOfBirth, bvnLast4, ninLast4, encrypted, address, phone, submittedAt: iso(this.now) };
+    u.kycSubmission = { fullName, dateOfBirth, bvnLast4, ninLast4, encrypted, address, phone, submittedAt: iso(this.now), screening: { hit: screenHit(fullName), at: iso(this.now) } };
     u.kyc = 'pending_review';
     return { status: u.kyc };
   },
@@ -90,7 +90,7 @@ export const liveMethods = {
     if (!/^\d{8,14}(-\d{4})?$/.test(String(tin || '').trim())) throw new DomainError('VALIDATION', 'Enter a valid Tax Identification Number');
     if (String(address || '').trim().length < 8) throw new DomainError('VALIDATION', 'Business address is required');
     if (!Array.isArray(directors) || !directors.filter((d) => String(d).trim()).length) throw new DomainError('VALIDATION', 'List at least one director');
-    org.kybSubmission = { legalName, rcNumber: String(rcNumber).toUpperCase().replace(/\s/g, ''), tin, address, directors: directors.filter((d) => String(d).trim()), submittedBy: actor.id, submittedAt: iso(this.now) };
+    org.kybSubmission = { legalName, rcNumber: String(rcNumber).toUpperCase().replace(/\s/g, ''), tin, address, directors: directors.filter((d) => String(d).trim()), submittedBy: actor.id, submittedAt: iso(this.now), screening: { hit: screenHit(legalName, ...directors), at: iso(this.now) } };
     org.kyb = 'pending_review';
     return { status: org.kyb };
   },
@@ -102,6 +102,8 @@ export const liveMethods = {
     const field = subject === 'user' ? 'kyc' : 'kyb';
     if (rec[field] !== 'pending_review') throw new DomainError('KYC', 'Nothing is awaiting review');
     if (subject === 'user' && id === actor.id) throw new DomainError('FORBIDDEN', 'You cannot review your own identity');
+    const sub = subject === 'user' ? rec.kycSubmission : rec.kybSubmission;
+    if (decision === 'approve' && sub?.screening?.hit) throw new DomainError('COMPLIANCE', 'This applicant matched the sanctions screening list and cannot be approved');
     rec[field] = decision === 'approve' ? 'verified' : 'rejected';
     rec.review = { by: actor.id, at: iso(this.now), decision, note: note || '' };
     for (const v of this.s.vaults) this.refreshVault(v);
@@ -247,6 +249,10 @@ export const liveMethods = {
     if (actor.type !== 'system') throw new DomainError('FORBIDDEN', 'Wallets are linked by signature verification');
     if (!ADDR_RE.test(address || '')) throw new DomainError('VALIDATION', 'Invalid wallet address');
     const acc = this.find('accounts', accountId, 'Account');
+    if (screenHit(address)) {
+      this.raiseException({ accountId, category: 'compliance', severity: 'critical', records: [], reason: `Wallet ${address} matched the sanctions screening list`, recommendedAction: 'Do not link. Review with compliance.' });
+      throw new DomainError('COMPLIANCE', 'This wallet cannot be linked (screening)');
+    }
     if (acc.chain?.chainAccountId) throw new DomainError('CHAIN', 'This account is already linked to an on-chain treasury account');
     acc.chain = { ownerAddress: lower(address), salt, chainAccountId: null, operator: null, verifiedAt: iso(this.now) };
     return acc.chain;

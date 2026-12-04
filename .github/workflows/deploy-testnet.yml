@@ -1,0 +1,26 @@
+# Deploy Agapay to an Ethereum testnet and prove it with real on-chain transactions.
+# Repository secrets (Settings → Secrets and variables → Actions):
+#   TESTNET_RPC_URL          e.g. https://ethereum-sepolia-rpc.publicnode.com or an Alchemy/Infura Sepolia URL
+#   TESTNET_DEPLOYER_KEY     0x… private key of a TEST-ONLY wallet funded with ~0.3 Sepolia ETH. Never a wallet with real funds.
+name: Deploy to testnet
+on:
+  workflow_dispatch:
+    inputs:
+      network: { description: 'Deployment name', default: 'sepolia', required: true }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Deploy contracts
+        env: { RPC_URL: '${{ secrets.TESTNET_RPC_URL }}', DEPLOYER_PRIVATE_KEY: '${{ secrets.TESTNET_DEPLOYER_KEY }}' }
+        run: node scripts/deploy.mjs --name ${{ inputs.network }}
+      - name: On-chain smoke test (21 checks)
+        env: { RPC_URL: '${{ secrets.TESTNET_RPC_URL }}', DEPLOYER_PRIVATE_KEY: '${{ secrets.TESTNET_DEPLOYER_KEY }}' }
+        run: node scripts/testnet-smoke.mjs --name ${{ inputs.network }}
+      - uses: actions/upload-artifact@v4
+        with: { name: 'deployment-${{ inputs.network }}', path: 'deployments/${{ inputs.network }}*.json' }

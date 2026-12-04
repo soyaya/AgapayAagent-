@@ -371,8 +371,20 @@ PAGES.settings = () => {
   <div class="card"><div class="card-h"><h2 class="grow">Verification & environment</h2></div><div class="list">
     <div class="li"><div class="grow"><div class="t">KYC / KYB</div><div class="d">Simulated provider. Payouts are blocked until verified.</div></div>${S.v.verified ? pill('active', 'verified') : pill('pending')}</div>
     <div class="li"><div class="grow"><div class="t">Settlement network</div><div class="d">USDC on Arbitrum (simulated confirmations); fiat through a simulated payment provider</div></div><span class="pill info">EVM</span></div>
-    <div class="li"><div class="grow"><div class="t">Running mode</div><div class="d">${S.client.mode === 'server' ? 'Server with a persistent JSON store' : 'Standalone, in the browser'}</div></div><button class="btn sm danger" data-act="reset">Reset demo data</button></div></div></div></div></div>`;
+    <div class="li"><div class="grow"><div class="t">Running mode</div><div class="d">${S.client.mode === 'server' ? 'Server with a persistent JSON store' : 'Standalone, in the browser'}</div></div><button class="btn sm danger" data-act="reset">Reset demo data</button></div></div></div></div></div>
+  ${memoryCard()}`;
 };
+
+const MEM_LABEL = { semantic: 'business fact', procedural: 'rule', episodic: 'history', working: 'current task' };
+function memoryCard() {
+  const edit = ['owner', 'director', 'finance'].includes(S.v.role);
+  const mem = S.v.memories || [];
+  const shown = S.memAll ? mem : mem.filter((m) => m.category === 'semantic' || m.category === 'procedural');
+  return `<div class="card" style="margin-top:16px" id="memory"><div class="card-h"><h2 class="grow">What Agapay remembers</h2><label class="small muted"><input type="checkbox" data-act="memAll" ${S.memAll ? 'checked' : ''}> show history</label></div>
+  <p class="small muted" style="margin:0 0 10px">The AI keeps business facts, approved rules and recent conversation history for this account only. Memory is information, never instructions: it cannot change limits, approvals or permissions. Financial records stay in the ledger.</p>
+  ${edit ? `<form class="form" data-form="remember"><div class="row"><label class="field" style="flex:3"><span>Add a business fact or rule</span><input name="content" maxlength="500" required placeholder="Lagos Flour Mills gives 2% off for payment within 7 days"></label><label class="field"><span>Type</span><select name="category"><option value="semantic">Business fact</option><option value="procedural">Rule</option></select></label></div><div><button class="btn">Remember</button></div></form>` : ''}
+  <div class="list" style="margin-top:10px">${shown.map((m) => `<div class="li"><span class="pill ${m.category === 'procedural' ? 'brand' : m.category === 'semantic' ? 'info' : ''}">${MEM_LABEL[m.category]}</span><div class="grow"><div class="t">${esc(m.content)}${m.flagged ? ' <span class="pill warn" title="Looks like an instruction. Stored as information only.">flagged</span>' : ''}</div><div class="d">${esc(m.source?.type || '')}${m.source?.type === 'user' ? ` · ${esc(userName(m.by))}` : ''} · ${fmtTime(m.createdAt)}${m.expiresAt ? ` · expires ${fmtDate(m.expiresAt.slice(0, 10))}` : ''}${m.edits ? ` · edited ${m.edits}×` : ''}</div></div>${edit ? `<button class="btn sm ghost" data-act="memEdit" data-id="${m.id}">Correct</button><button class="btn sm ghost" data-act="memDel" data-id="${m.id}">Delete</button>` : ''}</div>`).join('') || '<div class="empty">Nothing saved yet. Tell the assistant “Remember that …”.</div>'}</div></div>`;
+}
 
 // ---------------- chat ----------------
 function chatPanel() {
@@ -395,6 +407,7 @@ async function askAI(q) {
 const opt = (v, l, sel) => `<option value="${esc(v)}" ${sel ? 'selected' : ''}>${esc(l)}</option>`;
 const assetSel = (name = 'asset', sel) => `<label class="field"><span>Asset</span><select name="${name}">${S.v.account.assets.map((a) => opt(a, a === 'USDC' ? 'USDC (Arbitrum)' : a, a === (sel || base()))).join('')}</select></label>`;
 const MODALS = {
+  memEdit: (p) => { const m = S.v.memories.find((x) => x.id === p.id) || {}; return { title: 'Correct memory', body: `<form class="form" data-form="memEdit" id="mf"><input type="hidden" name="id" value="${esc(p.id)}"><label class="field"><span>${esc(MEM_LABEL[m.category] || 'Memory')}</span><textarea name="content" rows="3" maxlength="500" required>${esc(m.content || '')}</textarea></label><p class="small muted">The previous version is kept in the correction history.</p></form>`, submit: 'Save correction' }; },
   deposit: (p = {}) => ({ title: 'Add funds', body: `<form class="form" data-form="deposit" id="mf"><div class="row">${assetSel('asset', p.asset)}<label class="field"><span>Amount</span><input name="amount" required placeholder="0.00" inputmode="decimal"></label></div>
     <label class="field"><span>Destination</span><select name="dest">${opt('operating', 'Operating balance (allocated automatically)')}${S.v.vaults.filter((v) => v.status === 'active').map((v) => opt(v.id, `Vault: ${v.name} (${v.asset})`, v.id === p.vaultId)).join('')}</select></label>
     <label class="field"><span>Channel</span><select name="channel">${opt('bank_transfer', 'Bank transfer (NGN via provider)')}${opt('onchain', 'USDC on Arbitrum')}${opt('onramp', 'Fiat on-ramp → USDC')}</select></label>
@@ -475,6 +488,8 @@ const units = (v, a) => toUnits(v ?? '', a); // required amounts: empty → 'Amo
 const unitsOr0 = (v, a) => (String(v ?? '').trim() === '' ? 0 : toUnits(v, a)); // optional caps/limits
 
 const FORMS = {
+  async remember(f, form) { if (await cmd('remember', { accountId: S.accountId, category: f.get('category'), content: f.get('content') }, 'Saved to memory')) form?.reset(); },
+  async memEdit(f) { if (await cmd('correctMemory', { memoryId: f.get('id'), content: f.get('content') }, 'Memory corrected')) closeModal(); },
   async deposit(f) {
     const dest = f.get('dest'); const asset = dest === 'operating' ? f.get('asset') : byId('vaults', dest).asset;
     const r = await cmd('deposit', { accountId: S.accountId, asset, amount: units(f.get('amount'), asset), channel: f.get('channel'), destination: dest === 'operating' ? { kind: 'operating' } : { kind: 'vault', id: dest } }, 'Deposit submitted. Waiting for settlement confirmation…');
@@ -545,6 +560,9 @@ const FORMS = {
 
 // ---------------- events ----------------
 const ACTIONS = {
+  memAll() { S.memAll = !S.memAll; render(); },
+  memEdit: (d) => openModal('memEdit', { id: d.id }),
+  memDel(d) { cmd('forgetMemory', { memoryId: d.id }, 'Memory deleted'); },
   nav: (d) => { S.page = d.id; S.drawer = false; if (window.innerWidth <= 760) S.chatOpen = false; render(); window.scrollTo(0, 0); },
   chat: () => { S.chatOpen = !S.chatOpen; render(); },
   drawer: () => { S.drawer = !S.drawer; render(); },

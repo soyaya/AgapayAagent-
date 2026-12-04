@@ -65,7 +65,7 @@ export async function startServer(opts = {}) {
     mode: live ? 'live' : 'demo', settlement: live && chain ? 'chain' : 'simulated',
     network: chain?.network || null, chainId: chain?.chainId || null, treasuryAddress: chain?.treasuryAddress || null, tokenAddress: chain?.tokenAddress || null,
     attestationsAddress: chain?.attestationsAddress || null, operatorAddress: chain?.operatorAddress || null, explorerUrl: chain?.explorerUrl || null,
-    publicRpcUrl: env.CHAIN_PUBLIC_RPC_URL || null, paycrest: !!paycrest, poolAddress: env.POOL_ADDRESS || null, snapshot: app.state.platform?.snapshot || null, solvency: app.state.platform?.solvency || null,
+    publicRpcUrl: env.CHAIN_PUBLIC_RPC_URL || null, paycrest: !!paycrest, poolAddress: env.POOL_ADDRESS || null, testFaucet: env.CHAIN_TEST_FAUCET === '1', snapshot: app.state.platform?.snapshot || null, solvency: app.state.platform?.solvency || null,
   });
   app.state.platform = platformInfo();
   const save = () => store.save(app.state);
@@ -96,6 +96,14 @@ export async function startServer(opts = {}) {
     app.eng.runScheduled((e) => runAllAgents(e));
     await save();
   }), 10 * 60e3) : null;
+
+  // Sanctions / watch-list (PRD §18.1): JSON {"names": [...], "addresses": [...]} or one entry per line.
+  if (env.SANCTIONS_FILE) {
+    const { setScreeningList } = await import('../src/engine/engine.js');
+    const raw = fs.readFileSync(env.SANCTIONS_FILE, 'utf8');
+    let list; try { list = JSON.parse(raw); } catch { const lines = raw.split(/\r?\n/).map((x) => x.trim()).filter(Boolean); list = { names: lines.filter((x) => !/^0x[0-9a-f]{40}$/i.test(x)), addresses: lines.filter((x) => /^0x[0-9a-f]{40}$/i.test(x)) }; }
+    setScreeningList(list); log(`screening list loaded: ${list.names?.length || 0} names, ${list.addresses?.length || 0} addresses`);
+  }
 
   // External notification channel (PRD §19.1): signed webhook to an SMS / WhatsApp / email gateway.
   const notifyTimer = env.NOTIFY_WEBHOOK_URL ? setInterval(async () => {

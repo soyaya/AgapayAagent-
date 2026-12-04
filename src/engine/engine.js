@@ -33,7 +33,17 @@ export const ROLE_PERMISSIONS = {
 };
 // Roles whose payments always go to an approver (maker-checker).
 const ALWAYS_APPROVE_ROLES = ['procurement'];
-const SANCTIONS_LIST = ['blocked entity ltd', 'sanctioned trading co'];
+// Sanctions / watch-list screening (PRD §18.1). Seeded with test entries; production loads the
+// operator's list (names and wallet addresses) with setScreeningList (SANCTIONS_FILE on the server).
+const normName = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+export const SCREENING = { names: new Set(['blocked entity ltd', 'sanctioned trading co'].map(normName)), addresses: new Set() };
+export function setScreeningList({ names = [], addresses = [] } = {}) {
+  for (const n of names) if (normName(n)) SCREENING.names.add(normName(n));
+  for (const a of addresses) if (/^0x[0-9a-fA-F]{40}$/.test(a)) SCREENING.addresses.add(a.toLowerCase());
+}
+export function screenHit(...values) {
+  return values.some((v) => v && (SCREENING.names.has(normName(v)) || SCREENING.addresses.has(String(v).toLowerCase())));
+}
 
 export const AGENTS = [
   { id: 'agent_orchestrator', name: 'Financial Orchestrator', role: 'Understands requests, delegates to specialist agents, coordinates approvals' },
@@ -395,14 +405,14 @@ export class Engine {
     } else if (!/^\d{10}$/.test(accountNumber || '')) {
       throw new DomainError('VALIDATION', 'Nigerian bank account numbers (NUBAN) have 10 digits');
     }
-    const screened = SANCTIONS_LIST.includes(String(name).toLowerCase()) || SANCTIONS_LIST.includes(String(resolvedName || '').toLowerCase());
+    const screened = screenHit(name, resolvedName, address);
     const r = {
       id: this.id('rcp'), accountId: acc.id, name, bank, accountNumber, network, address: address ? address.toLowerCase() : address, kind, institution: institution || null, accountName: resolvedName || null,
       verified: !screened, // simulated name enquiry
       sanctioned: screened, createdAt: iso(this.now),
     };
     this.s.recipients.push(r);
-    if (screened) this.raiseException({ accountId, category: 'compliance', severity: 'critical', records: [{ type: 'recipient', id: r.id }], reason: `${name} matched the sanctions screening list`, recommendedAction: 'Do not pay. Review with compliance.' });
+    if (screened) this.raiseException({ accountId, category: 'compliance', severity: 'critical', records: [{ type: 'recipient', id: r.id }], reason: `${name}${address ? ` (${address})` : ''} matched the sanctions screening list`, recommendedAction: 'Do not pay. Review with compliance.' });
     return r;
   }
 

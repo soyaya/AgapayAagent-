@@ -1,8 +1,10 @@
 // Command/query façade shared by the HTTP server and the standalone browser build.
 import { Engine, DomainError, emptyState, AGENTS, ROLE_PERMISSIONS, describeTxn, iso } from './engine.js';
 import { installLive } from './live.js';
+import { installMemory } from './memory.js';
 
 installLive(Engine);
+installMemory(Engine);
 // Fields only the server may set (after verifying evidence). Stripped from every user payload.
 const SERVER_ONLY_FIELDS = ['resolvedName', 'encrypted', 'bvnLast4', 'ninLast4', 'bvn', 'nin', 'passwordHash', 'platformAdmin', 'verifiedName'];
 const SYSTEM_COMMANDS = ['walletVerified', 'chainEvent', 'paycrestEvent', 'offrampOrderCreated', 'payoutSubmitted', 'outboxUpdate', 'setFxRate', 'onrampOrderCreated', 'outboxFailed'];
@@ -47,6 +49,9 @@ export function createApp(state) {
     processProvider: () => eng.processProvider(),
     runAgents: (a, p) => { eng.requireAccess(a, p.accountId, 'agent.run'); return agents.runAllAgents(eng, [p.accountId]); },
     ask: (a, p) => agents.ask(eng, a, p),
+    remember: (a, p) => eng.remember(a, p),
+    correctMemory: (a, p) => eng.correctMemory(a, p),
+    forgetMemory: (a, p) => eng.forgetMemory(a, p),
     // Confirmed chat proposal: executed by the Payment Agent under its mandate.
     agentPay: (a, p) => {
       eng.requireAccess(a, p.accountId, 'pay');
@@ -224,6 +229,7 @@ export function createApp(state) {
       pendingChainVaults: (eng.s.pendingChainVaults || []).filter(mine),
       loans: (eng.s.chainLoans || []).filter((l) => l.borrowerAccountId === accountId || l.lenderAccountId === accountId),
       lendingOffers: (eng.s.lendingOffers || []).filter((o) => o.status === 'open' && (o.visibility === 'public' || o.accountId === accountId)),
+      memories: eng.memoryView(accountId),
       outbox: (eng.s.outbox || []).filter((o) => o.accountId === accountId && o.status !== 'done').map(({ id, kind, status, attempts, lastError, txnId }) => ({ id, kind, status, attempts, lastError, txnId })),
       proofs: (eng.s.zkCredentials || {})[accountId] ? { snapshotRoot: eng.s.platform?.snapshot?.root || null, hasCredential: true } : { hasCredential: false },
       me: { kyc: eng.s.users.find((x) => x.id === userId)?.kyc, platformAdmin: !!eng.s.users.find((x) => x.id === userId)?.platformAdmin },

@@ -1,0 +1,18 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run check
+      - run: npm test                      # unit + PRD acceptance + HTTP integration
+      - run: npm run contracts:test        # contract tests, exploit PoCs, fuzz invariants
+      - run: npm run test:zk               # circuits: soundness + on-chain verifiers
+      - run: npm run test:live             # chain + Paycrest sandbox + live server end to end
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm run build:standalone && npm run test:e2e && npm run test:e2e:live

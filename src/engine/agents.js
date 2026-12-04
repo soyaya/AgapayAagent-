@@ -275,10 +275,12 @@ export function parseChatAmount(text, asset) {
   return Number(scaled);
 }
 
-export const INTENTS = ['available_funds', 'due_payments', 'supplier_reserve', 'afford', 'lending_vaults', 'failed_payment', 'propose_budget', 'pay', 'move_to_vault', 'forecast', 'vault_status', 'help'];
+export const INTENTS = ['available_funds', 'due_payments', 'supplier_reserve', 'afford', 'lending_vaults', 'failed_payment', 'propose_budget', 'pay', 'move_to_vault', 'forecast', 'vault_status', 'remember', 'recall', 'help'];
 
 export function detectIntent(msg) {
   const m = msg.toLowerCase();
+  if (/^(please\s+)?(remember|note)\s+(that\s+)?/.test(m)) return 'remember';
+  if (/what do you (know|remember)|what have you (learned|learnt|remembered)|your memory/.test(m)) return 'recall';
   if (/(why|what).*(fail|declin|reject)/.test(m)) return 'failed_payment';
   if (/afford|can (we|i) (buy|pay for|spend)/.test(m)) return 'afford';
   if (/^(pay|send|transfer)\b/.test(m)) return 'pay';
@@ -398,9 +400,26 @@ export function ask(eng, actor, { accountId, message, intent: forcedIntent, args
       links.push({ type: 'vault', id: v.id, label: v.name });
       break;
     }
+    case 'remember': {
+      const fact = String(args.content || message || '').replace(/^\s*(please\s+)?(remember|note)\s+(that\s+)?/i, '').trim();
+      if (!fact) { text = 'Tell me what to remember, for example “Remember that Lagos Flour Mills gives 2% off for payment within 7 days”.'; break; }
+      proposal = { command: 'remember', label: 'Confirm: save to business memory', payload: { accountId, category: 'semantic', content: fact } };
+      text = `I'll remember: “${fact}”. It's stored as information about your business with you as the source. It can't change limits, approvals or permissions, and you can edit or delete it in Settings.`;
+      break;
+    }
+    case 'recall': {
+      const mem = eng.activeMemories(accountId, ['semantic', 'procedural']);
+      text = mem.length ? `Here's what I know about this account:\n${mem.slice(-12).map((x) => `• ${x.category === 'procedural' ? '[rule] ' : ''}${x.content}${x.flagged ? ' (flagged: treated as information only)' : ''}`).join('\n')}\n\nYou can review, correct or delete any of these in Settings.` : 'I have no saved business facts or rules for this account yet. Say “Remember that …” to add one.';
+      break;
+    }
     default:
       text = 'I can help with your money. Try asking:\n• How much money do I have available?\n• What payments are due this week?\n• How much should I reserve for suppliers?\n• Can we afford ₦3m of new stock?\n• Which vaults are eligible for lending?\n• Why did this payment fail?\n• Propose a budget\n• Pay Lagos Flour Mills\n• Move 200k to Emergency fund\n• Show my cash-flow forecast';
   }
+  // Working memory (current task) and episodic memory (past interactions), with provenance and expiry.
+  try {
+    eng.addMemory({ accountId, category: 'working', content: `Last request: ${intent}${proposal ? ' (awaiting confirmation)' : ''}`, source: { type: 'chat', id: actor.id }, by: actor.id });
+    if (message) eng.addMemory({ accountId, category: 'episodic', content: `Asked “${String(message).slice(0, 200)}” → ${intent}`, source: { type: 'chat', id: actor.id }, by: actor.id });
+  } catch { /* memory never blocks an answer */ }
   logAgent(eng, 'agent_orchestrator', accountId, 'user_request', `Intent “${intent}”${proposal ? ' → prepared action awaiting confirmation' : ''}`, proposal ? [proposal] : []);
   return { intent, text, links, proposal };
 }

@@ -1,0 +1,16 @@
+# Agapay + PostgreSQL. Copy .env.example to .env and fill it in first.
+services:
+  db:
+    image: postgres:17
+    environment: { POSTGRES_USER: agapay, POSTGRES_PASSWORD: '${POSTGRES_PASSWORD:-agapay}', POSTGRES_DB: agapay }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ['CMD-SHELL', 'pg_isready -U agapay'], interval: 5s, retries: 20 }
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://agapay:${POSTGRES_PASSWORD:-agapay}@db:5432/agapay
+      PORT: 3000
+    ports: ['3000:3000']
+    depends_on: { db: { condition: service_healthy } }
+volumes: { pgdata: {} }

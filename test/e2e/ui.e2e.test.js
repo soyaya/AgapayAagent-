@@ -162,6 +162,25 @@ describe('E2E: server mode', () => {
     await ctx.close();
   });
 
+  test('AI memory: "remember that…" is confirmed, recalled, corrected and deleted from Settings', async () => {
+    const { ctx, page } = await openApp(browser, url);
+    await page.fill('.chat-in input', 'Remember that Lagos Flour Mills gives 2% off within 7 days');
+    await page.press('.chat-in input', 'Enter');
+    await page.click('[data-act=confirmProp]');
+    await page.fill('.chat-in input', 'What do you know about my business?');
+    await page.press('.chat-in input', 'Enter');
+    await page.waitForFunction(() => /2% off/.test([...document.querySelectorAll('.msg.ai')].at(-1).textContent));
+    await page.click('[data-act=nav][data-id=settings]');
+    await page.waitForSelector('#memory >> text=Lagos Flour Mills gives 2% off');
+    await page.click('#memory [data-act=memEdit] >> nth=0');
+    await page.fill('#mf textarea[name=content]', 'Lagos Flour Mills gives 3% off within 7 days');
+    await page.click('[data-act=submitModal]');
+    await page.waitForSelector('#memory >> text=edited 1×');
+    await page.click('#memory [data-act=memDel] >> nth=0');
+    await page.waitForFunction(() => !/3% off/.test(document.querySelector('#memory').textContent));
+    await ctx.close();
+  });
+
   test('roles: accountant sees no payment buttons and read-only limits; procurement payments need approval', async () => {
     const { ctx, page } = await openApp(browser, url);
     await page.selectOption('[data-change=user]', { label: 'Chidi Eze' });
