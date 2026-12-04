@@ -109,6 +109,8 @@ export function createApp(state) {
     // --- on-chain & Paycrest
     prepareChainVault: (a, p) => eng.prepareChainVault(a, p),
     requestOnramp: (a, p) => eng.requestOnramp(a, p),
+    createLendingOffer: (a, p) => eng.createLendingOffer(a, p),
+    withdrawLendingOffer: (a, p) => eng.withdrawLendingOffer(a, p),
     markRead: (a, p) => { eng.requireAccess(a, p.accountId, 'view'); eng.s.notifications.filter((n) => n.accountId === p.accountId).forEach((n) => { n.read = true; }); return true; },
   };
 
@@ -221,6 +223,7 @@ export function createApp(state) {
       onramps: (eng.s.onramps || []).filter(mine),
       pendingChainVaults: (eng.s.pendingChainVaults || []).filter(mine),
       loans: (eng.s.chainLoans || []).filter((l) => l.borrowerAccountId === accountId || l.lenderAccountId === accountId),
+      lendingOffers: (eng.s.lendingOffers || []).filter((o) => o.status === 'open' && (o.visibility === 'public' || o.accountId === accountId)),
       outbox: (eng.s.outbox || []).filter((o) => o.accountId === accountId && o.status !== 'done').map(({ id, kind, status, attempts, lastError, txnId }) => ({ id, kind, status, attempts, lastError, txnId })),
       proofs: (eng.s.zkCredentials || {})[accountId] ? { snapshotRoot: eng.s.platform?.snapshot?.root || null, hasCredential: true } : { hasCredential: false },
       me: { kyc: eng.s.users.find((x) => x.id === userId)?.kyc, platformAdmin: !!eng.s.users.find((x) => x.id === userId)?.platformAdmin },
@@ -230,6 +233,16 @@ export function createApp(state) {
   function query(userId, name, params) {
     try {
       const actor = actorFor(userId);
+      if (name === 'scenario') {
+        eng.requireAccess(actor, params.accountId, 'view');
+        const acc = eng.find('accounts', params.accountId);
+        const asset = acc.assets.includes(params.asset) ? params.asset : acc.assets[0];
+        return { ok: true, result: agents.scenario(eng, params.accountId, asset, params.events || [], Math.min(Math.max(Number(params.days) || 30, 1), 120)) };
+      }
+      if (name === 'lendingMatches') {
+        eng.requireAccess(actor, params.accountId, 'view');
+        return { ok: true, result: eng.matchLendingOffers(params.accountId) };
+      }
       if (name === 'lendingEligibility') {
         const v = eng.find('vaults', params.vaultId, 'Vault');
         eng.requireAccess(actor, v.accountId, 'view');

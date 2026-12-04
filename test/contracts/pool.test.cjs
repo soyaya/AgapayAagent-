@@ -43,9 +43,9 @@ describe('AgapayLendingPool: happy & sad paths', () => {
     expect(await pool.totalAssets()).to.equal(USDC(8400), '400 USDC interest');
     const aBefore = await token.balanceOf(alice.address);
     await pool.connect(alice).redeem(await pool.shares(alice.address));
-    expect((await token.balanceOf(alice.address)) - aBefore).to.equal(USDC(6300), 'alice: 75% of the interest');
+    expect((await token.balanceOf(alice.address)) - aBefore).to.be.closeTo(USDC(6300), 2n, 'alice: 75% of the interest (± rounding dust in the pool\'s favour)');
     await pool.connect(bob).redeem(await pool.shares(bob.address));
-    expect(await pool.totalAssets()).to.equal(0n);
+    expect(await pool.totalAssets()).to.be.lte(2n, 'only rounding dust left');
   });
   it('only the manager funds; only loans naming the pool; redemptions limited to idle liquidity', async () => {
     const { t, pool, desk, alice, borrower, attacker } = await loadFixture(deploy);
@@ -57,6 +57,7 @@ describe('AgapayLendingPool: happy & sad paths', () => {
     await pool.connect(desk).fundLoan(1);
     await expect(pool.connect(alice).redeem(await pool.shares(alice.address))).to.be.revertedWithCustomError(pool, 'InsufficientLiquidity');
     await expect(pool.syncLoan(1)).to.be.revertedWithCustomError(pool, 'LoanStillActive');
+    expect(await pool.outstandingPrincipal()).to.equal(USDC(4000));
     await expect(pool.syncLoan(99)).to.be.revertedWithCustomError(pool, 'NotPoolLoan');
   });
   it('the pool account cannot be operated by anyone but the pool contract', async () => {

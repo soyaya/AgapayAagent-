@@ -9,11 +9,21 @@
     "test:unit": "node --test test/unit/*.test.js",
     "test:acceptance": "node --test test/acceptance/*.test.js",
     "test:integration": "node --test test/integration/*.test.js",
-    "test:e2e": "node --test --test-concurrency=1 test/e2e/*.test.js",
+    "test:e2e": "node --test --test-concurrency=1 test/e2e/ui.e2e.test.js",
     "test": "npm run test:unit && npm run test:acceptance && npm run test:integration",
     "build:standalone": "node scripts/build-standalone.js",
     "verify": "npm run check && npm test && npm run build:standalone && npm run test:e2e",
-    "build:vendor": "esbuild scripts/vendor/ethers-entry.js --bundle --format=esm --minify --outfile=public/vendor/ethers.min.js"
+    "build:vendor": "esbuild scripts/vendor/ethers-entry.js --bundle --format=esm --minify --outfile=public/vendor/ethers.min.js",
+    "test:e2e:live": "node --test --test-concurrency=1 test/e2e/live-ui.e2e.test.js",
+    "test:live": "node --test test/live/*.test.js",
+    "test:zk": "node --test test/zk/*.test.js",
+    "test:postgres": "node --test test/integration/postgres.test.js",
+    "contracts:compile": "hardhat compile --config hardhat.config.cjs && node scripts/export-abi.cjs",
+    "contracts:test": "hardhat test --config hardhat.config.cjs",
+    "zk:setup": "node zk/setup.mjs",
+    "live:local": "node scripts/live-stack.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "test:all": "npm run check && npm test && npm run contracts:test && npm run test:zk && npm run test:live && npm run build:standalone && npm run test:e2e && npm run test:e2e:live"
   },
   "engines": {
     "node": ">=18"

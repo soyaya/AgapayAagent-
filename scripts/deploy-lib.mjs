@@ -39,5 +39,9 @@ export async function deployAgapay(signer, { usdc, admin, pauser, operator, lend
     if (operator && admin === deployer) await (await at.contract.grantRole(await at.contract.ATTESTOR_ROLE(), operator)).wait();
   }
   if (lendingDesk && admin === deployer) await (await t.contract.grantRole(await t.contract.LENDING_ROLE(), lendingDesk)).wait();
+  if (has('AgapayLendingPool')) {
+    const pool = await deploy('AgapayLendingPool', [t.address, ethers.id('agapay:liquidity-pool:1'), lendingDesk || admin]);
+    out.contracts.AgapayLendingPool = pool.address;
+  }
   return out;
 }

@@ -193,6 +193,29 @@ describe('E2E LIVE UI: onboarding → wallet → Paycrest payout → on-chain va
     await page.screenshot({ path: path.join(SHOTS, 'live-proofs.png'), fullPage: true });
   });
 
+  test('lending: publish an offer, deposit to the liquidity pool from the wallet; treasury what-if scenario', async () => {
+    await nav(page, 'lending');
+    await page.click('[data-act=modal][data-m=offer]');
+    await page.fill('#mf [name=amount]', '250'); await page.fill('#mf [name=rate]', '15'); await page.fill('#mf [name=days]', '45');
+    await page.click('[data-act=submitModal]');
+    await toast(page, /Offer published/);
+    await page.waitForSelector('text=up to 45 days');
+    await page.fill('[data-form=poolDeposit] [name=amount]', '100');
+    await page.click('[data-form=poolDeposit] button.primary');
+    await toast(page, /liquidity pool/, 60000);
+    await page.waitForSelector('#poolPos >> text=Your position');
+    assert.match(await page.textContent('#poolPos'), /100(\.00)?/);
+    await page.click('[data-act=withdrawOffer]');
+    await toast(page, /Offer withdrawn/);
+    await page.screenshot({ path: path.join(SHOTS, 'live-lending.png'), fullPage: true });
+    await nav(page, 'treasury');
+    await page.fill('[data-form=scenario] [name=amount]', '-999999');
+    await page.fill('[data-form=scenario] [name=label]', 'New delivery van');
+    await page.click('[data-form=scenario] button');
+    await page.waitForSelector('text=Lowest projected balance');
+    assert.match(await page.textContent('.callout.bad'), /Shortfall/);
+  });
+
   test('dashboard reflects everything; sign out returns to login; no page errors', async () => {
     await nav(page, 'dashboard');
     await page.screenshot({ path: path.join(SHOTS, 'live-dashboard.png'), fullPage: true });

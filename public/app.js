@@ -299,7 +299,11 @@ PAGES.treasury = () => `${header('Treasury', 'The Treasury Agent watches liquidi
     ${lineChart('tr-' + b.asset, b.forecast.points, b.asset, { buffer: S.v.account.settings.minOperatingBuffer[b.asset] })}
     <div class="grid g3" style="margin-top:12px"><div class="stat"><div class="label">Operating</div><div class="value" style="font-size:18px">${fm(b.operating, b.asset)}</div></div><div class="stat"><div class="label">Free</div><div class="value" style="font-size:18px">${fm(b.free, b.asset)}</div></div><div class="stat"><div class="label">Lowest projected</div><div class="value" style="font-size:18px">${fm(b.forecast.min, b.asset)}</div></div></div>
     <details style="margin-top:10px"><summary class="small" style="cursor:pointer;font-weight:600">Forecast table</summary><div class="tbl-wrap" style="margin-top:8px"><table class="tbl"><thead><tr><th>Date</th><th class="r">Projected balance</th><th>Movements</th></tr></thead><tbody>${b.forecast.points.filter((p, i) => p.events.length || i === 0).map((p) => `<tr><td>${fmtDate(p.date)}</td><td class="r">${fm(p.balance, b.asset)}</td><td class="small">${p.events.map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table></div></details></div>`).join('')}</div>
-  <div class="grid" style="align-content:start"><div class="card"><div class="card-h"><h2 class="grow">Recommendations</h2></div><div class="list">${S.v.recommendations.map(recItem).join('') || '<div class="empty">No recommendations</div>'}</div></div>
+  <div class="grid" style="align-content:start"><div class="card"><div class="card-h"><h2 class="grow">What-if scenario</h2></div>
+    <form class="form" data-form="scenario"><div class="row"><label class="field"><span>Amount (${esc(S.v.balances[0].asset)}; negative = outflow)</span><input name="amount" required placeholder="-2500000"></label><label class="field"><span>On</span><input type="date" name="date" required value="${S.v.today}"></label></div>
+    <label class="field"><span>Label</span><input name="label" placeholder="New delivery van"></label><button class="btn">Simulate</button></form>
+    ${S.scn ? `<div class="callout ${S.scn.sim.firstShortfall ? 'bad' : ''}" style="margin-top:10px">Lowest projected balance goes from ${fm(S.scn.base.min, S.scn.asset)} to <b>${fm(S.scn.sim.min, S.scn.asset)}</b>. ${S.scn.sim.firstShortfall ? `Shortfall on ${fmtDate(S.scn.sim.firstShortfall.date)}.` : 'No shortfall in 30 days.'}</div>${lineChart('scn', S.scn.sim.points, S.scn.asset)}` : ''}</div>
+  <div class="card"><div class="card-h"><h2 class="grow">Recommendations</h2></div><div class="list">${S.v.recommendations.map(recItem).join('') || '<div class="empty">No recommendations</div>'}</div></div>
   <div class="card"><div class="card-h"><h2 class="grow">Lending & yield</h2><span class="pill">Phase 3</span></div><p class="small" style="margin:0 0 10px">Vault-backed borrowing is capped at 80% of eligible vault value, counting principal, interest and fees together. Repayment must fall before both vault target dates. Eligibility never authorises seizing or liquidating a protected vault.</p>
   <div class="list">${S.v.vaults.filter((v) => v.balance > 0).map((v) => `<div class="li"><div class="grow"><div class="t">${esc(v.name)}</div><div class="d">Up to ${fm(Math.floor(v.balance * 0.8), v.asset)} total commitment, repaid before ${fmtDate(v.targetDate)}</div></div><button class="btn sm" data-act="lendCheck" data-id="${v.id}">Check</button></div>`).join('') || '<div class="empty">No funded vaults</div>'}</div></div></div></div>`;
 
@@ -530,6 +534,13 @@ const FORMS = {
     await cmd('updateSettings', p, 'Limits saved');
   },
   async chat(f) { await askAI(f.get('q')); },
+  async scenario(f) {
+    const asset = S.v.balances[0].asset;
+    const amt = String(f.get('amount')).trim(); const neg = amt.startsWith('-');
+    const r = await S.client.query('scenario', { accountId: S.accountId, asset, events: [{ date: f.get('date'), amount: (neg ? -1 : 1) * toUnits(amt.replace('-', ''), asset), label: f.get('label') || 'Scenario' }] });
+    if (!r.ok) return toast(r.error.message, 'bad');
+    S.scn = { ...r.result, asset }; render();
+  },
 };
 
 // ---------------- events ----------------

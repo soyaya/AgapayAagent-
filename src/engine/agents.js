@@ -118,7 +118,14 @@ export function runBookkeeping(eng, accountId, trigger = 'schedule') {
 }
 
 // ---------------- Treasury Agent ----------------
-export function forecast(eng, accountId, asset, days = 30) {
+/** Scenario simulation (PRD §4D): forecast with hypothetical inflows/outflows [{date, amount, label}]. */
+export function scenario(eng, accountId, asset, extra = [], days = 30) {
+  for (const e of extra) { if (!Number.isSafeInteger(e.amount)) throw new DomainError('VALIDATION', 'Scenario amounts must be integers'); assertDate(e.date, 'Scenario date'); }
+  const base = forecast(eng, accountId, asset, days);
+  const sim = forecast(eng, accountId, asset, days, extra);
+  return { base, sim, delta: sim.min - base.min };
+}
+export function forecast(eng, accountId, asset, days = 30, extra = []) {
   let bal = eng.operatingBalance(accountId, asset) - eng.holds(accountId, asset);
   const start = parseDate(eng.today);
   const obls = eng.s.obligations.filter((o) => o.accountId === accountId && o.asset === asset && o.status === 'open');
@@ -128,6 +135,10 @@ export function forecast(eng, accountId, asset, days = 30) {
   const points = []; let firstShortfall = null; let min = Infinity;
   for (let d = 0; d <= days; d++) {
     const day = start + d * DAY; const events = [];
+    for (const x of extra) {
+      const at = parseDate(x.date);
+      if ((d === 0 && at <= day) || (d > 0 && at === day)) { bal += x.amount; events.push(`${x.label || 'Scenario'} ${x.amount >= 0 ? '+' : '−'}${format(Math.abs(x.amount), asset)}`); }
+    }
     for (const o of obls) {
       const due = parseDate(o.dueDate);
       if ((d === 0 && due <= day) || (d > 0 && due === day)) { bal -= o.amount - o.paid; events.push(`${o.name} −${format(o.amount - o.paid, asset)}`); }
@@ -215,6 +226,21 @@ export function runMonitoring(eng, accountId, trigger = 'schedule') {
     } else if (v.daysToDue <= 3 && v.shortfall > 0 && claimTask(eng, `warn:${o.id}:${eng.today}`, 'agent_monitor', accountId)) {
       eng.notify(accountId, 'Upcoming obligation under-funded', `${o.name} is due ${o.dueDate}; ${format(v.shortfall, o.asset)} still to reserve.`, 'warning', [{ type: 'obligation', id: o.id }]);
       found.push('upcoming_shortfall');
+    }
+  }
+  // Anomaly detection (PRD §13.2, §18.1 transaction monitoring, §20): unusually large outflows and
+  // large first payments to newly added recipients.
+  const DAYMS = 86400000;
+  const outs = eng.s.transactions.filter((t) => t.accountId === accountId && t.destination.kind === 'external' && t.initiatorType !== 'chain' && ['pending_settlement', 'settled', 'awaiting_approval'].includes(t.status));
+  for (const t of outs.filter((x) => eng.now - Date.parse(x.createdAt) <= DAYMS)) {
+    const prior = outs.filter((x) => x !== t && x.asset === t.asset && Date.parse(x.createdAt) < Date.parse(t.createdAt) && Date.parse(t.createdAt) - Date.parse(x.createdAt) <= 30 * DAYMS).map((x) => x.amount).sort((a, b) => a - b);
+    const median = prior.length ? prior[Math.floor(prior.length / 2)] : 0;
+    const rcp = eng.s.recipients.find((r) => r.id === t.destination.id);
+    const newRecipient = rcp && Date.parse(t.createdAt) - Date.parse(rcp.createdAt) < DAYMS && !prior.length;
+    const thr = eng.find('accounts', accountId).settings.approvalThreshold[t.asset] || Infinity;
+    if ((prior.length >= 5 && t.amount > 3 * median) || (newRecipient && t.amount >= thr / 2)) {
+      eng.raiseException({ accountId, category: 'anomaly', severity: 'medium', records: [{ type: 'transaction', id: t.id }], reason: prior.length >= 5 ? `${format(t.amount, t.asset)} is over 3× your typical payment (${format(median, t.asset)})` : `Large first payment to ${rcp?.name} added less than a day ago`, recommendedAction: 'Confirm the payment and recipient details are genuine', dedupKey: `anomaly:${t.id}` });
+      found.push('anomaly');
     }
   }
   // auto-resolve exceptions whose cause has gone away

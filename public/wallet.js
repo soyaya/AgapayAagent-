@@ -21,6 +21,7 @@ const TREASURY_ABI = [
   'error ExceedsDailyCap()', 'error RefUsed()', 'error ZeroAddress()', 'error NotLender()', 'error NotBorrower()', 'error RepaymentNotDue()', 'error BadLoanState()', 'error SameParty()',
   'error ExceedsCommitmentLimit()', 'error RequestExpired()', 'error OperatorFundingDisabled()', 'error ExceedsTarget()', 'error SelfTransfer()', 'error EnforcedPause()',
 ];
+const POOL_ABI = ['function deposit(uint256 assets) returns (uint256)', 'function redeem(uint256 shareAmount) returns (uint256)', 'function shares(address) view returns (uint256)', 'function totalShares() view returns (uint256)', 'function totalAssets() view returns (uint256)', 'function liquidity() view returns (uint256)', 'function previewRedeem(uint256) view returns (uint256)', 'function poolAccountId() view returns (bytes32)', 'error ZeroShares()', 'error InsufficientLiquidity()'];
 const ERC20 = ['function approve(address,uint256) returns (bool)', 'function allowance(address,address) view returns (uint256)', 'function balanceOf(address) view returns (uint256)'];
 const ERRORS = { InvalidAmount: 'Enter an amount greater than zero.', InvalidDate: 'That date is not allowed (it must be in the future, and loan repayment must come before the vault target date).', NotOperator: 'Agapay is not authorised on this account.', RequestExpired: 'This loan request has expired.', NotLender: 'Only the lender can do that.', NotBorrower: 'Only the borrower can do that.', EnforcedPause: 'The treasury is paused for an emergency; your own withdrawals still work.', ExceedsReleasable: 'The vault is still locked: only funds above its target can be released before its release condition is met.', InsufficientAvailable: 'Not enough unlocked USDC in your treasury account.', NotOwner: 'This wallet does not own the treasury account.', OnlyTighten: 'Vault rules can only become stricter.', RulesImmutable: 'This vault is fully funded; its rules are locked.', ExceedsCommitmentLimit: 'Loan would exceed 80% of the vault value.', SameParty: 'You cannot borrow from yourself.', BadLoanState: 'This loan is not in a state that allows that action.' };
 
@@ -71,5 +72,13 @@ export class Wallet {
   repayLoan(id) { return this.tx(() => this.treasury.repayLoan(id)); }
   forgiveLoan(id) { return this.tx(() => this.treasury.forgiveLoan(id)); }
   executeRepayment(id) { return this.tx(() => this.treasury.executeRepayment(id)); }
+  pool() { return new Contract(this.cfg.poolAddress, POOL_ABI, this.signer); }
+  async poolDeposit(units) {
+    const allowance = await this.token.allowance(this.address, this.cfg.poolAddress);
+    if (allowance < BigInt(units)) await this.tx(() => this.token.approve(this.cfg.poolAddress, MaxUint256));
+    return this.tx(() => this.pool().deposit(units));
+  }
+  async poolRedeemAll() { const sh = await this.pool().shares(this.address); if (sh === 0n) throw new Error('You have no pool shares'); return this.tx(() => this.pool().redeem(sh)); }
+  async poolPosition() { const p = this.pool(); const [sh, total, liq] = await Promise.all([p.shares(this.address), p.totalAssets(), p.liquidity()]); return { value: (await p.previewRedeem(sh)).toString(), total: total.toString(), liquidity: liq.toString() }; }
   async usdcBalance() { return (await this.token.balanceOf(this.address)).toString(); }
 }

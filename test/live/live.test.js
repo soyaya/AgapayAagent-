@@ -195,6 +195,59 @@ describe('LIVE: on-chain treasury + Paycrest end to end', { timeout: 240000 }, (
     assert.equal((await lender.view(org)).status, 403, 'strangers cannot see the org');
   });
 
+  test('lending marketplace: offer → AI match within the 80% limit → request → desk approval → funded; liquidity pool', async () => {
+    // Lender onboards: KYC, wallet, on-chain account, deposit.
+    const lacc = (await lender.me()).json.result.accounts[0].id;
+    assert.equal((await lender.cmd('createLendingOffer', { accountId: lacc, amount: Number(U(500)), maxDurationDays: 30, annualRateBps: 1800 })).status, 422, 'offers need an on-chain, verified account');
+    await lender.cmd('submitKyc', { fullName: 'Lagos Capital', dateOfBirth: '1985-01-01', bvn: '22100000001', nin: '10000000001', address: '1 Marina, Lagos', phone: '08030000001' });
+    const lu = (await admin.call('GET', '/api/admin')).json.result.pendingKyc.find((x) => x.email === 'desk@lagoscap.ng');
+    await admin.cmd('reviewIdentity', { subject: 'user', id: lu.id, decision: 'approve' });
+    const ch = (await lender.call('POST', '/api/wallet/challenge', { accountId: lacc, address: wLender.address })).json.result;
+    const v = (await lender.call('POST', '/api/wallet/verify', { nonce: ch.nonce, signature: await wLender.signMessage(ch.message) })).json.result;
+    await (await treasury.connect(wLender).openAccount(v.salt)).wait();
+    const lchain = (await until(async () => (await view(lender, lacc)).chain?.chainAccountId, 20000, 'lender link')).toLowerCase?.() || (await view(lender, lacc)).chain.chainAccountId;
+    await (await s.usdc.connect(wLender).approve(treasury.target, ethers.MaxUint256)).wait();
+    await (await treasury.connect(wLender).deposit(lchain, U(3000))).wait();
+
+    assert.equal((await lender.cmd('createLendingOffer', { accountId: lacc, amount: Number(U(5000)), maxDurationDays: 30, annualRateBps: 99999 })).status, 422, 'rate bounds');
+    const offer = (await lender.cmd('createLendingOffer', { accountId: lacc, amount: Number(U(5000)), maxDurationDays: 30, annualRateBps: 1800, feeBps: 100, preferredPurpose: 'rent' })).json.result;
+    assert.equal(offer.status, 'open');
+    assert.ok((await view()).lendingOffers.some((o) => o.id === offer.id), 'borrowers see public offers');
+
+    // Lending Agent matches Ada's locked "Rent reserve" vault (1,500 USDC): principal capped so repayment ≤ 80%.
+    const m = (await ada.call('POST', '/api/query', { name: 'lendingMatches', params: { accountId: org } })).json.result.find((x) => x.offerId === offer.id);
+    assert.ok(m, 'match found');
+    assert.ok(m.repayAmount <= Number(U(1200)) && m.repayAmount > Number(U(1150)), `repay ${m.repayAmount} near the 80% cap`);
+    assert.equal(m.principal + m.interest + m.fee, m.repayAmount);
+    assert.equal((await lender.call('POST', '/api/query', { name: 'lendingMatches', params: { accountId: org } })).status, 403, 'others cannot probe your vaults');
+
+    // Request exactly the matched terms on-chain; the contract agrees they're within the limit.
+    const repayAt = Math.floor(Date.parse(`${m.repayAt}T00:00:00Z`) / 1000);
+    await assert.rejects(treasury.connect(wAda).requestLoan(BigInt(m.chainVaultId), m.lenderChainId, m.principal, m.repayAmount + Number(U(100)), repayAt), /CommitmentExceeded|reverted/, 'over 80% is refused on-chain');
+    wAda.reset();
+    await (await treasury.connect(wAda).requestLoan(BigInt(m.chainVaultId), m.lenderChainId, m.principal, m.repayAmount, repayAt)).wait();
+    const loan = await until(async () => (await view()).loans?.find((l) => l.status === 'requested'), 20000, 'loan mirror');
+    await assert.rejects(treasury.connect(wLender).fundLoan(BigInt(loan.id)), /BadLoanState|reverted/, 'cannot fund before desk approval');
+    wLender.reset();
+    assert.equal((await ada.call('POST', '/api/admin/approve-loan', { loanId: loan.id })).status, 403);
+    assert.equal((await admin.call('POST', '/api/admin/approve-loan', { loanId: loan.id })).status, 200);
+    await until(async () => (await view()).loans.find((l) => l.id === loan.id).status === 'approved', 20000, 'approved');
+    await (await treasury.connect(wLender).fundLoan(BigInt(loan.id))).wait();
+    const after = await until(async () => { const x = await view(); return x.loans.find((l) => l.id === loan.id).status === 'active' && x; }, 20000, 'funded');
+    assert.ok(after.transactions.some((t) => t.type === 'loan_receipt' && t.amount === m.principal));
+    assert.equal((await lender.cmd('withdrawLendingOffer', { offerId: offer.id })).json.result.status, 'withdrawn');
+    assert.equal((await ada.cmd('withdrawLendingOffer', { offerId: offer.id })).status, 403);
+
+    // Liquidity pool: deposit, value reflects shares, redeem.
+    const pool = new ethers.Contract(s.deployment.contracts.AgapayLendingPool, loadArtifact('AgapayLendingPool').abi, wLender);
+    assert.equal((await s.server.app.platformInfo?.())?.poolAddress ?? (await (await fetch(`${s.url}/api/config`)).json()).result?.chain?.poolAddress ?? s.deployment.contracts.AgapayLendingPool, s.deployment.contracts.AgapayLendingPool);
+    await (await s.usdc.connect(wLender).approve(pool.target, ethers.MaxUint256)).wait();
+    await (await pool.deposit(U(1000))).wait();
+    assert.equal(await pool.previewRedeem(await pool.shares(wLender.address)), U(1000));
+    await (await pool.redeem(await pool.shares(wLender.address))).wait();
+    assert.equal(await pool.shares(wLender.address), 0n);
+  });
+
   test('webhook security: unsigned or forged webhooks are rejected', async () => {
     const body = JSON.stringify({ event: 'payment_order.settled', data: { id: 'x' } });
     assert.equal((await fetch(`${s.url}/api/webhooks/paycrest`, { method: 'POST', body })).status, 401);

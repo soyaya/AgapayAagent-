@@ -65,7 +65,7 @@ export async function startServer(opts = {}) {
     mode: live ? 'live' : 'demo', settlement: live && chain ? 'chain' : 'simulated',
     network: chain?.network || null, chainId: chain?.chainId || null, treasuryAddress: chain?.treasuryAddress || null, tokenAddress: chain?.tokenAddress || null,
     attestationsAddress: chain?.attestationsAddress || null, operatorAddress: chain?.operatorAddress || null, explorerUrl: chain?.explorerUrl || null,
-    publicRpcUrl: env.CHAIN_PUBLIC_RPC_URL || null, paycrest: !!paycrest, snapshot: app.state.platform?.snapshot || null, solvency: app.state.platform?.solvency || null,
+    publicRpcUrl: env.CHAIN_PUBLIC_RPC_URL || null, paycrest: !!paycrest, poolAddress: env.POOL_ADDRESS || null, snapshot: app.state.platform?.snapshot || null, solvency: app.state.platform?.solvency || null,
   });
   app.state.platform = platformInfo();
   const save = () => store.save(app.state);
@@ -96,6 +96,18 @@ export async function startServer(opts = {}) {
     app.eng.runScheduled((e) => runAllAgents(e));
     await save();
   }), 10 * 60e3) : null;
+
+  // External notification channel (PRD §19.1): signed webhook to an SMS / WhatsApp / email gateway.
+  const notifyTimer = env.NOTIFY_WEBHOOK_URL ? setInterval(async () => {
+    const pending = app.state.notifications.filter((n) => !n.delivered).slice(0, 50);
+    if (!pending.length) return;
+    const body = JSON.stringify({ type: 'agapay.notifications', notifications: pending.map(({ id, accountId, at, title, body: text, kind }) => ({ id, accountId, at, title, body: text, kind })) });
+    const { createHmac } = await import('node:crypto');
+    try {
+      const r = await fetch(env.NOTIFY_WEBHOOK_URL, { method: 'POST', headers: { 'content-type': 'application/json', 'X-Agapay-Signature': createHmac('sha256', env.NOTIFY_WEBHOOK_SECRET || '').update(body).digest('hex') }, body, signal: AbortSignal.timeout(8000) });
+      if (r.ok) await exclusive(async () => { for (const n of pending) n.delivered = true; await save(); });
+    } catch (e) { log(`notify webhook: ${e.message}`); }
+  }, Number(env.NOTIFY_INTERVAL_MS || 5000)) : null;
 
   // ---------------- helpers
   const send = (res, code, body, type = 'application/json', extra = {}) => {
@@ -413,7 +425,7 @@ export async function startServer(opts = {}) {
       log(`Agapay ${mode} on http://localhost:${actual}  (store: ${store.kind}; chain: ${chain ? `${chain.network} ${chain.treasuryAddress}` : 'off'}; paycrest: ${paycrest ? 'on' : 'off'}; demo controls ${demo ? 'on' : 'off'})`);
       resolve({
         server, port: actual, runtime, get app() { return app; }, store,
-        close: async () => { runtime?.stop(); clearInterval(sandboxTimer); clearInterval(dailyTimer); await new Promise((r) => server.close(r)); await queue; await store.close(); },
+        close: async () => { runtime?.stop(); clearInterval(sandboxTimer); clearInterval(dailyTimer); clearInterval(notifyTimer); await new Promise((r) => server.close(r)); await queue; await store.close(); },
       });
     });
   });

@@ -18,10 +18,15 @@ contract AgapayLendingPool is ReentrancyGuard {
     bytes32 public immutable poolAccountId;
     address public immutable manager; // platform lending desk: chooses which approved loans the pool funds
 
+    /// @dev Virtual shares/assets offset (fix P-01): makes first-depositor donation/inflation attacks
+    ///      unprofitable (the attacker's donation is mostly captured by virtual shares).
+    uint256 internal constant VIRTUAL_SHARES = 1e6;
+    uint256 public constant MAX_OPEN_LOANS = 50; // bounds the cost of valuing the book
+
     mapping(address => uint256) public shares;
     uint256 public totalShares;
-    uint256 public outstandingPrincipal; // principal lent and not yet repaid/forgiven
     mapping(uint256 => uint256) public loanPrincipal; // loans funded by the pool
+    uint256[] public openLoans;
 
     event Deposit(address indexed lender, uint256 assets, uint256 shares);
     event Withdraw(address indexed lender, uint256 assets, uint256 shares);
@@ -33,6 +38,7 @@ contract AgapayLendingPool is ReentrancyGuard {
     error InsufficientLiquidity();
     error NotPoolLoan();
     error LoanStillActive();
+    error TooManyOpenLoans();
 
     constructor(AgapayTreasury treasury_, bytes32 salt, address manager_) {
         treasury = treasury_;
@@ -44,15 +50,25 @@ contract AgapayLendingPool is ReentrancyGuard {
 
     function liquidity() public view returns (uint256 available) { (, , available) = treasury.accounts(poolAccountId); }
 
-    /// @notice Assets backing the shares: idle liquidity + principal out on loan.
-    function totalAssets() public view returns (uint256) { return liquidity() + outstandingPrincipal; }
+    /// @notice Principal still out on loan, valued from each loan's LIVE status in the treasury
+    ///         (fix P-02: a repayment can never be counted twice, whether or not anyone synced).
+    function outstandingPrincipal() public view returns (uint256 sum) {
+        for (uint256 i = 0; i < openLoans.length; i++) {
+            (, , , , , , AgapayTreasury.LoanStatus status) = treasury.loans(openLoans[i]);
+            if (status == AgapayTreasury.LoanStatus.Active) sum += loanPrincipal[openLoans[i]];
+        }
+    }
 
+    /// @notice Assets backing the shares: idle liquidity + principal out on loan.
+    function totalAssets() public view returns (uint256) { return liquidity() + outstandingPrincipal(); }
+
+    // Rounding always favours the pool (existing lenders).
     function previewDeposit(uint256 assets) public view returns (uint256) {
-        return totalShares == 0 ? assets : (assets * totalShares) / totalAssets();
+        return (assets * (totalShares + VIRTUAL_SHARES)) / (totalAssets() + 1);
     }
 
     function previewRedeem(uint256 shareAmount) public view returns (uint256) {
-        return totalShares == 0 ? 0 : (shareAmount * totalAssets()) / totalShares;
+        return (shareAmount * (totalAssets() + 1)) / (totalShares + VIRTUAL_SHARES);
     }
 
     function deposit(uint256 assets) external nonReentrant returns (uint256 minted) {
@@ -80,21 +96,23 @@ contract AgapayLendingPool is ReentrancyGuard {
         if (msg.sender != manager) revert NotManager();
         (, bytes32 lenderAccountId, uint256 principal, , , , ) = treasury.loans(loanId);
         if (lenderAccountId != poolAccountId) revert NotPoolLoan();
+        if (openLoans.length >= MAX_OPEN_LOANS) revert TooManyOpenLoans();
         treasury.fundLoan(loanId);
         loanPrincipal[loanId] = principal;
-        outstandingPrincipal += principal;
+        openLoans.push(loanId);
         emit LoanFunded(loanId, principal);
     }
 
-    /// @notice Anyone can sync a closed loan: repayment (principal + interest) already sits in the pool's
-    ///         treasury account; the principal stops counting as "out on loan".
+    /// @notice Housekeeping: drop a closed loan from the open list (valuation never depends on this).
     function syncLoan(uint256 loanId) external {
         uint256 principal = loanPrincipal[loanId];
         if (principal == 0) revert NotPoolLoan();
         (, , , , , , AgapayTreasury.LoanStatus status) = treasury.loans(loanId);
         if (status == AgapayTreasury.LoanStatus.Active) revert LoanStillActive();
         loanPrincipal[loanId] = 0;
-        outstandingPrincipal -= principal;
+        for (uint256 i = 0; i < openLoans.length; i++) {
+            if (openLoans[i] == loanId) { openLoans[i] = openLoans[openLoans.length - 1]; openLoans.pop(); break; }
+        }
         emit LoanClosed(loanId, principal, status == AgapayTreasury.LoanStatus.Forgiven);
     }
 }

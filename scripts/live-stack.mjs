@@ -28,7 +28,7 @@ export async function startHardhatNode(port) {
   child.kill(); throw new Error(`hardhat node did not start:\n${out.slice(-2000)}`);
 }
 
-export async function startLiveStack({ port = 0, dataDir, databaseUrl, adminEmails = 'admin@agapay.test', log = () => {}, manualRuntime = false } = {}) {
+export async function startLiveStack({ port = 0, dataDir, databaseUrl, adminEmails = 'admin@agapay.test', log = () => {}, manualRuntime = false, extraEnv = {} } = {}) {
   const node = await startHardhatNode();
   const deployer = await node.provider.getSigner(0);
   const operator = ethers.Wallet.createRandom().connect(node.provider);
@@ -45,7 +45,7 @@ export async function startLiveStack({ port = 0, dataDir, databaseUrl, adminEmai
       AGAPAY_MODE: 'live', AGAPAY_ADMIN_EMAILS: adminEmails, AGAPAY_ENCRYPTION_KEY: 'a'.repeat(64),
       CHAIN_RPC_URL: node.rpcUrl, CHAIN_PUBLIC_RPC_URL: node.rpcUrl, TREASURY_ADDRESS: d.contracts.AgapayTreasury, ATTESTATIONS_ADDRESS: d.contracts.AgapayAttestations || '',
       OPERATOR_PRIVATE_KEY: operator.privateKey, CHAIN_CONFIRMATIONS: '1', CHAIN_START_BLOCK: String(d.startBlock), CHAIN_NETWORK_NAME: 'local', LIVE_POLL_MS: '500',
-      PAYCREST_API_KEY: apiKey, PAYCREST_API_SECRET: apiSecret, PAYCREST_BASE_URL: paycrest.url, PAYCREST_NETWORK: 'base',
+      POOL_ADDRESS: d.contracts.AgapayLendingPool || '', PAYCREST_API_KEY: apiKey, PAYCREST_API_SECRET: apiSecret, PAYCREST_BASE_URL: paycrest.url, PAYCREST_NETWORK: 'base',
     },
   });
   paycrest.setWebhookUrl(`http://127.0.0.1:${srv.port}/api/webhooks/paycrest`);

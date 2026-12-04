@@ -573,6 +573,57 @@ export const liveMethods = {
     return { noted: event };
   },
 
+  // ======================================================== lending offers marketplace (PRD §10.4)
+  createLendingOffer(actor, { accountId, amount, minVaultValue = 0, maxDurationDays, annualRateBps, feeBps = 0, preferredPurpose = '', visibility = 'public', earlyRepayment = 'no_penalty' }) {
+    const acc = this.requireAccess(actor, accountId, 'pay');
+    if (acc.settlement !== 'chain' || !acc.chain?.chainAccountId) throw new DomainError('CHAIN', 'Lending runs on on-chain treasury accounts');
+    if (!this.isVerified(acc)) throw new DomainError('COMPLIANCE', 'Complete KYC/KYB before lending');
+    assertAmount(amount); assertAmount(minVaultValue);
+    if (amount <= 0) throw new DomainError('VALIDATION', 'Offer amount must be positive');
+    if (!Number.isInteger(maxDurationDays) || maxDurationDays < 1 || maxDurationDays > 730) throw new DomainError('VALIDATION', 'Duration must be 1–730 days');
+    if (!Number.isInteger(annualRateBps) || annualRateBps < 0 || annualRateBps > 20000) throw new DomainError('VALIDATION', 'Rate must be between 0% and 200% a year');
+    if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > 1000) throw new DomainError('VALIDATION', 'Platform fee must be at most 10%');
+    if (!['public', 'private'].includes(visibility)) throw new DomainError('VALIDATION', 'Visibility must be public or private');
+    const o = { id: this.id('lof'), accountId: acc.id, lenderChainId: acc.chain.chainAccountId, lenderName: acc.name, amount, minVaultValue, maxDurationDays, annualRateBps, feeBps, preferredPurpose, visibility, earlyRepayment, status: 'open', createdAt: iso(this.now), createdBy: actor.id };
+    (this.s.lendingOffers ||= []).push(o);
+    return o;
+  },
+  withdrawLendingOffer(actor, { offerId }) {
+    const o = this.find('lendingOffers', offerId, 'Offer');
+    this.requireAccess(actor, o.accountId, 'pay');
+    if (o.status !== 'open') throw new DomainError('OFFER', 'Offer is not open');
+    // Committed liquidity stays committed on-chain; withdrawing only stops new requests (PRD §10.4).
+    o.status = 'withdrawn';
+    return o;
+  },
+  /** Lending Agent (AI-assisted matching, PRD §10.2): rank offers a borrower's vaults qualify for. */
+  matchLendingOffers(accountId) {
+    const vaults = this.s.vaults.filter((v) => v.accountId === accountId && v.chainVaultId && v.status === 'active');
+    const offers = (this.s.lendingOffers || []).filter((o) => o.status === 'open' && o.visibility === 'public' && o.accountId !== accountId);
+    const out = [];
+    for (const v of vaults) {
+      const view = this.vaultView(v);
+      const value = view.balance;
+      const daysLeft = Math.floor((parseDate(v.targetDate) - this.now) / DAY) - 1;
+      for (const o of offers) {
+        if (value < o.minVaultValue || daysLeft < 1) continue;
+        const days = Math.min(o.maxDurationDays, daysLeft);
+        // largest principal with principal + interest + fee ≤ 80% of vault value
+        const cap = Math.floor((value * 8000) / 10000) - (view.reserved || 0);
+        const costOf = (p) => ({ interest: Math.ceil((p * o.annualRateBps * days) / (10000 * 365)), fee: Math.ceil((p * o.feeBps) / 10000) });
+        // exact: P·(1 + r·d/365 + f) ≤ cap, then correct for rounding (repayment must never exceed the on-chain limit)
+        let principal = Math.max(0, Math.min(o.amount, Math.floor((cap * 10000 * 365) / (10000 * 365 + o.annualRateBps * days + o.feeBps * 365))));
+        while (principal > 0) { const c = costOf(principal); if (principal + c.interest + c.fee <= cap) break; principal--; }
+        if (principal <= 0) continue;
+        const { interest, fee } = costOf(principal);
+        const k = 10000 + Math.round(((interest + fee) * 10000) / principal);
+        const purposeMatch = o.preferredPurpose && (v.purpose || v.name).toLowerCase().includes(o.preferredPurpose.toLowerCase());
+        out.push({ offerId: o.id, lenderName: o.lenderName, lenderChainId: o.lenderChainId, vaultId: v.id, vaultName: v.name, chainVaultId: v.chainVaultId, principal, interest, fee, repayAmount: principal + interest + fee, repayAt: dateOf(this.now + days * DAY), days, annualRateBps: o.annualRateBps, costBps: k - 10000, score: (k - 10000) - (purposeMatch ? 50 : 0) });
+      }
+    }
+    return out.sort((a, b) => a.score - b.score || b.principal - a.principal);
+  },
+
   // ======================================================== on-chain loans mirror (PRD §10)
   loanEvent(ev, units) {
     const a = ev.args; const id = String(a.loanId);
