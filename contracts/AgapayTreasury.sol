@@ -23,6 +23,12 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+    /// @notice Platform lending desk: attests that a loan's parties are distinct, KYC'd and eligible (PRD §10.3).
+    bytes32 public constant LENDING_ROLE = keccak256("LENDING_ROLE");
+    /// @notice PRD §10.3: principal + interest + fees may not exceed 80% of eligible vault value.
+    uint256 public constant COMMITMENT_BPS = 8000;
+    /// @notice A loan request must be funded within this window, or it lapses.
+    uint64 public constant REQUEST_TTL = 7 days;
 
     enum Unlock { Date, Amount, Both }
 
@@ -39,7 +45,8 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
         Unlock unlock;
         bool targetReached; // once true, target & unlock rules are immutable
         uint256 balance;
-        uint256 reserved; // committed to active repayment mandates
+        uint256 reserved; // committed to active loans (repayment exception)
+        bool operatorFunding; // owner opt-in: operator may move available funds in (up to target only)
     }
 
     struct Mandate {
@@ -51,12 +58,18 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
         uint256 spent;
     }
 
-    struct Repayment {
-        uint256 vaultId;
-        address to; // lender (or lender vault); only the lender can release the mandate
-        uint256 amount;
-        uint64 executeAfter;
-        bool active;
+    enum LoanStatus { None, Requested, Approved, Active, Repaid, Forgiven }
+
+    /// @notice A vault-backed loan. Repayment is only ever credited to the lender's *treasury account*,
+    ///         never to an arbitrary address (fix for audit finding A-01/A-06).
+    struct Loan {
+        uint256 vaultId; // borrower's collateral vault
+        bytes32 lenderAccountId;
+        uint256 principal;
+        uint256 repayAmount; // principal + interest + fees
+        uint64 repayAt; // must precede the vault's target date
+        uint64 requestedAt;
+        LoanStatus status;
     }
 
     IERC20 public immutable token;
@@ -64,10 +77,10 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
     mapping(bytes32 => Account) public accounts;
     mapping(uint256 => Vault) public vaults;
     mapping(bytes32 => Mandate) public mandates;
-    mapping(uint256 => Repayment) public repayments;
-    mapping(bytes32 => bool) public usedPayoutRef;
+    mapping(uint256 => Loan) public loans;
+    mapping(bytes32 => mapping(bytes32 => bool)) public usedPayoutRef; // per account (fix A-02)
     uint256 public nextVaultId = 1;
-    uint256 public nextRepaymentId = 1;
+    uint256 public nextLoanId = 1;
     uint256 public totalLiabilities; // sum of all available + vault balances
 
     event AccountOpened(bytes32 indexed accountId, address indexed owner, bytes32 salt);
@@ -82,9 +95,12 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
     event OperatorRevoked(bytes32 indexed accountId);
     event Payout(bytes32 indexed accountId, address indexed to, uint256 amount, bytes32 indexed ref);
     event Withdrawal(bytes32 indexed accountId, address indexed to, uint256 amount);
-    event RepaymentAuthorized(uint256 indexed id, uint256 indexed vaultId, address indexed to, uint256 amount, uint64 executeAfter);
-    event RepaymentExecuted(uint256 indexed id, uint256 amount);
-    event RepaymentReleased(uint256 indexed id);
+    event VaultOperatorFunding(uint256 indexed vaultId, bool enabled);
+    event LoanRequested(uint256 indexed loanId, uint256 indexed vaultId, bytes32 indexed lenderAccountId, uint256 principal, uint256 repayAmount, uint64 repayAt);
+    event LoanApproved(uint256 indexed loanId, address indexed by);
+    event LoanFunded(uint256 indexed loanId, uint256 principal);
+    event LoanRepaid(uint256 indexed loanId, uint256 amount, bool automatic);
+    event LoanForgiven(uint256 indexed loanId);
     event ExcessSwept(address indexed to, uint256 amount);
 
     error NotOwner();
@@ -104,9 +120,16 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
     error RefUsed();
     error ZeroAddress();
     error NotLender();
+    error NotBorrower();
     error RepaymentNotDue();
-    error RepaymentInactive();
+    error BadLoanState();
+    error SameParty();
+    error ExceedsCommitmentLimit();
+    error RequestExpired();
+    error OperatorFundingDisabled();
+    error ExceedsTarget();
     error CannotSweepToken();
+    error SelfTransfer();
 
     constructor(IERC20 token_, address admin, address pauser) {
         if (address(token_) == address(0) || admin == address(0)) revert ZeroAddress();
@@ -146,17 +169,20 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
     function deposit(bytes32 accountId, uint256 amount) external nonReentrant whenNotPaused {
         if (accounts[accountId].owner == address(0)) revert UnknownAccount();
         if (amount == 0) revert InvalidAmount();
+        uint256 before = token.balanceOf(address(this));
         token.safeTransferFrom(msg.sender, address(this), amount);
-        accounts[accountId].available += amount;
-        totalLiabilities += amount;
-        emit Deposited(accountId, msg.sender, amount);
+        uint256 received = token.balanceOf(address(this)) - before; // fix A-03: never over-credit
+        if (received == 0) revert InvalidAmount();
+        accounts[accountId].available += received;
+        totalLiabilities += received;
+        emit Deposited(accountId, msg.sender, received);
     }
 
     /// @notice Owner withdraws unprotected funds to any address. Works even while paused
     ///         (self-custody escape hatch: pausing must never trap user money).
     function withdraw(bytes32 accountId, address to, uint256 amount) external nonReentrant {
         _onlyOwner(accountId);
-        if (to == address(0)) revert ZeroAddress();
+        _checkRecipient(to);
         _debitAvailable(accountId, amount);
         token.safeTransfer(to, amount);
         emit Withdrawal(accountId, to, amount);
@@ -169,7 +195,7 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
         if (target == 0) revert InvalidAmount();
         if (targetDate <= block.timestamp) revert InvalidDate();
         vaultId = nextVaultId++;
-        vaults[vaultId] = Vault(accountId, target, targetDate, unlock, false, 0, 0);
+        vaults[vaultId] = Vault(accountId, target, targetDate, unlock, false, 0, 0, false);
         emit VaultCreated(vaultId, accountId, target, targetDate, unlock);
     }
 
@@ -178,13 +204,25 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
     function fundVault(uint256 vaultId, uint256 amount) external nonReentrant {
         Vault storage v = _vault(vaultId);
         Account storage a = accounts[v.accountId];
-        if (msg.sender != a.owner) _useMandate(v.accountId, amount);
         if (amount == 0) revert InvalidAmount();
+        if (msg.sender != a.owner) {
+            // fix A-04: the operator may only top up vaults the owner opted in, and never beyond target
+            if (!v.operatorFunding) revert OperatorFundingDisabled();
+            if (v.balance + amount > v.target) revert ExceedsTarget();
+            _useMandate(v.accountId, amount);
+        }
         if (a.available < amount) revert InsufficientAvailable();
         a.available -= amount;
         v.balance += amount;
         if (!v.targetReached && v.balance >= v.target) v.targetReached = true;
         emit VaultFunded(vaultId, amount, v.targetReached);
+    }
+
+    function setVaultOperatorFunding(uint256 vaultId, bool enabled) external {
+        Vault storage v = _vault(vaultId);
+        _onlyOwner(v.accountId);
+        v.operatorFunding = enabled;
+        emit VaultOperatorFunding(vaultId, enabled);
     }
 
     function isUnlocked(uint256 vaultId) public view returns (bool) {
@@ -248,53 +286,96 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
     /// @notice Operator pays out of the account's *available* balance (never vaults), e.g. to a
     ///         Paycrest order's receive address. Each `ref` (the Agapay transaction id) is single-use.
     function operatorPayout(bytes32 accountId, address to, uint256 amount, bytes32 ref) external nonReentrant whenNotPaused {
-        if (to == address(0)) revert ZeroAddress();
-        if (usedPayoutRef[ref]) revert RefUsed();
+        _checkRecipient(to);
+        if (usedPayoutRef[accountId][ref]) revert RefUsed(); // fix A-02: refs are scoped per account
         _useMandate(accountId, amount);
-        usedPayoutRef[ref] = true;
+        usedPayoutRef[accountId][ref] = true;
         _debitAvailable(accountId, amount);
         token.safeTransfer(to, amount);
         emit Payout(accountId, to, amount, ref);
     }
 
-    // ------------------------------------------------------------------ loan repayment exception (PRD §7.4, §10.6)
+    // ------------------------------------------------------------------ vault-backed loans & the repayment exception (PRD §7.4, §10)
 
-    /// @notice Borrower (vault owner) irrevocably commits part of a vault to repay a lender.
-    ///         The repayment date must precede the vault's target date.
-    function authorizeRepayment(uint256 vaultId, address to, uint256 amount, uint64 executeAfter) external returns (uint256 id) {
+    /// @notice Borrower requests a loan against one of their vaults from another account's lender.
+    function requestLoan(uint256 vaultId, bytes32 lenderAccountId, uint256 principal, uint256 repayAmount, uint64 repayAt) external returns (uint256 loanId) {
         Vault storage v = _vault(vaultId);
         _onlyOwner(v.accountId);
-        if (to == address(0)) revert ZeroAddress();
-        if (amount == 0 || amount > v.balance - v.reserved) revert InvalidAmount();
-        if (executeAfter >= v.targetDate || executeAfter <= block.timestamp) revert InvalidDate();
-        v.reserved += amount;
-        id = nextRepaymentId++;
-        repayments[id] = Repayment(vaultId, to, amount, executeAfter, true);
-        emit RepaymentAuthorized(id, vaultId, to, amount, executeAfter);
+        address lenderOwner = accounts[lenderAccountId].owner;
+        if (lenderOwner == address(0)) revert UnknownAccount();
+        if (lenderAccountId == v.accountId || lenderOwner == msg.sender) revert SameParty();
+        if (principal == 0 || repayAmount < principal) revert InvalidAmount();
+        if (repayAt <= block.timestamp || repayAt >= v.targetDate) revert InvalidDate();
+        _checkCommitment(v, repayAmount);
+        loanId = nextLoanId++;
+        loans[loanId] = Loan(vaultId, lenderAccountId, principal, repayAmount, repayAt, uint64(block.timestamp), LoanStatus.Requested);
+        emit LoanRequested(loanId, vaultId, lenderAccountId, principal, repayAmount, repayAt);
     }
 
-    /// @notice Anyone (keeper) can execute a due repayment: exactly the agreed amount, to the agreed lender.
-    function executeRepayment(uint256 id) external nonReentrant whenNotPaused {
-        Repayment storage r = repayments[id];
-        if (!r.active) revert RepaymentInactive();
-        if (block.timestamp < r.executeAfter) revert RepaymentNotDue();
-        Vault storage v = vaults[r.vaultId];
-        r.active = false;
-        v.reserved -= r.amount;
-        v.balance -= r.amount;
-        totalLiabilities -= r.amount;
-        token.safeTransfer(r.to, r.amount);
-        emit RepaymentExecuted(id, r.amount);
+    /// @notice Platform lending desk attests eligibility and that the parties are distinct, verified entities.
+    function approveLoan(uint256 loanId) external onlyRole(LENDING_ROLE) {
+        Loan storage l = loans[loanId];
+        if (l.status != LoanStatus.Requested) revert BadLoanState();
+        l.status = LoanStatus.Approved;
+        emit LoanApproved(loanId, msg.sender);
     }
 
-    /// @notice Only the lender can release a borrower's commitment (e.g. repaid manually).
-    function releaseRepayment(uint256 id) external {
-        Repayment storage r = repayments[id];
-        if (!r.active) revert RepaymentInactive();
-        if (msg.sender != r.to) revert NotLender();
-        r.active = false;
-        vaults[r.vaultId].reserved -= r.amount;
-        emit RepaymentReleased(id);
+    /// @notice Lender funds an approved loan: principal moves from the lender's available balance to the
+    ///         borrower's available balance, and the repayment amount is reserved in the borrower's vault.
+    function fundLoan(uint256 loanId) external nonReentrant whenNotPaused {
+        Loan storage l = loans[loanId];
+        if (l.status != LoanStatus.Approved) revert BadLoanState();
+        _onlyOwner(l.lenderAccountId);
+        if (block.timestamp > l.requestedAt + REQUEST_TTL) revert RequestExpired();
+        Vault storage v = vaults[l.vaultId];
+        if (l.repayAt >= v.targetDate || l.repayAt <= block.timestamp) revert InvalidDate();
+        _checkCommitment(v, l.repayAmount); // re-checked: vault may have changed since the request
+        Account storage lender = accounts[l.lenderAccountId];
+        if (lender.available < l.principal) revert InsufficientAvailable();
+        lender.available -= l.principal;
+        accounts[v.accountId].available += l.principal;
+        v.reserved += l.repayAmount;
+        l.status = LoanStatus.Active;
+        emit LoanFunded(loanId, l.principal);
+    }
+
+    /// @notice Borrower repays manually (early or on time) from their available balance.
+    function repayLoan(uint256 loanId) external nonReentrant {
+        Loan storage l = loans[loanId];
+        if (l.status != LoanStatus.Active) revert BadLoanState();
+        Vault storage v = vaults[l.vaultId];
+        if (accounts[v.accountId].owner != msg.sender) revert NotBorrower();
+        Account storage b = accounts[v.accountId];
+        if (b.available < l.repayAmount) revert InsufficientAvailable();
+        b.available -= l.repayAmount;
+        accounts[l.lenderAccountId].available += l.repayAmount;
+        v.reserved -= l.repayAmount;
+        l.status = LoanStatus.Repaid;
+        emit LoanRepaid(loanId, l.repayAmount, false);
+    }
+
+    /// @notice The authorised repayment exception: once due, anyone (keeper) can move exactly the agreed
+    ///         amount from the borrower's vault into the lender's treasury account.
+    function executeRepayment(uint256 loanId) external nonReentrant whenNotPaused {
+        Loan storage l = loans[loanId];
+        if (l.status != LoanStatus.Active) revert BadLoanState();
+        if (block.timestamp < l.repayAt) revert RepaymentNotDue();
+        Vault storage v = vaults[l.vaultId];
+        v.reserved -= l.repayAmount;
+        v.balance -= l.repayAmount;
+        accounts[l.lenderAccountId].available += l.repayAmount;
+        l.status = LoanStatus.Repaid;
+        emit LoanRepaid(loanId, l.repayAmount, true);
+    }
+
+    /// @notice Only the lender can waive repayment, which releases the borrower's reservation.
+    function forgiveLoan(uint256 loanId) external {
+        Loan storage l = loans[loanId];
+        if (l.status != LoanStatus.Active) revert BadLoanState();
+        if (accounts[l.lenderAccountId].owner != msg.sender) revert NotLender();
+        vaults[l.vaultId].reserved -= l.repayAmount;
+        l.status = LoanStatus.Forgiven;
+        emit LoanForgiven(loanId);
     }
 
     // ------------------------------------------------------------------ platform administration
@@ -325,6 +406,15 @@ contract AgapayTreasury is AccessControl, Pausable, ReentrancyGuard {
     function _vault(uint256 vaultId) internal view returns (Vault storage v) {
         v = vaults[vaultId];
         if (v.accountId == bytes32(0)) revert UnknownVault();
+    }
+
+    function _checkRecipient(address to) internal view {
+        if (to == address(0)) revert ZeroAddress();
+        if (to == address(this)) revert SelfTransfer(); // fix A-05
+    }
+
+    function _checkCommitment(Vault storage v, uint256 extra) internal view {
+        if (v.reserved + extra > (v.balance * COMMITMENT_BPS) / 10000) revert ExceedsCommitmentLimit();
     }
 
     function _debitAvailable(bytes32 accountId, uint256 amount) internal {

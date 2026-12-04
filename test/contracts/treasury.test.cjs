@@ -183,3 +183,53 @@ describe('AgapayTreasury: pause & admin', () => {
     await expect(t.connect(stranger).sweep(await token.getAddress(), stranger.address, 1)).to.be.reverted;
   });
 });
+
+describe('AgapayTreasury: loans (happy & sad paths)', () => {
+  async function loanSetup() {
+    const f = await withVault(Unlock.Date, 1000, 120);
+    await f.t.connect(f.owner).fundVault(f.vaultId, USDC(5000));
+    await f.t.connect(f.admin).grantRole(await f.t.LENDING_ROLE(), f.admin.address);
+    const lacc = await f.t.connect(f.lender).openAccount.staticCall(ethers.ZeroHash);
+    await f.t.connect(f.lender).openAccount(ethers.ZeroHash);
+    await f.t.connect(f.lender).deposit(lacc, USDC(5000));
+    const now = await time.latest();
+    await f.t.connect(f.owner).requestLoan(f.vaultId, lacc, USDC(2000), USDC(2200), now + 60 * DAY);
+    await f.t.connect(f.admin).approveLoan(1);
+    await f.t.connect(f.lender).fundLoan(1);
+    return { ...f, lacc };
+  }
+  it('funding moves principal lender → borrower and reserves the repayment', async () => {
+    const { t, accountId, lacc, vaultId } = await loanSetup();
+    expect((await t.accounts(accountId)).available).to.equal(USDC(5000 + 2000));
+    expect((await t.accounts(lacc)).available).to.equal(USDC(3000));
+    expect((await t.vaults(vaultId)).reserved).to.equal(USDC(2200));
+  });
+  it('early manual repayment releases the reservation; repaying twice fails', async () => {
+    const { t, owner, lacc, vaultId } = await loanSetup();
+    await t.connect(owner).repayLoan(1);
+    expect((await t.vaults(vaultId)).reserved).to.equal(0);
+    expect((await t.accounts(lacc)).available).to.equal(USDC(5200));
+    await expect(t.connect(owner).repayLoan(1)).to.be.revertedWithCustomError(t, 'BadLoanState');
+  });
+  it('automatic repayment is not possible before the due date', async () => {
+    const { t } = await loanSetup();
+    await expect(t.executeRepayment(1)).to.be.revertedWithCustomError(t, 'RepaymentNotDue');
+  });
+  it('only the lender can forgive; only the borrower can repay manually', async () => {
+    const { t, owner, lender, stranger } = await loanSetup();
+    await expect(t.connect(owner).forgiveLoan(1)).to.be.revertedWithCustomError(t, 'NotLender');
+    await expect(t.connect(stranger).repayLoan(1)).to.be.revertedWithCustomError(t, 'NotBorrower');
+    await t.connect(lender).forgiveLoan(1);
+    expect((await t.loans(1)).status).to.equal(5n);
+  });
+  it('operator top-up works only for opted-in vaults and up to target', async () => {
+    const { t, owner, operator, accountId, now } = await loadFixture(deploy);
+    const v = await t.connect(owner).createVault.staticCall(accountId, USDC(300), now + 30 * DAY, 0);
+    await t.connect(owner).createVault(accountId, USDC(300), now + 30 * DAY, 0);
+    await t.connect(owner).setOperator(accountId, operator.address, USDC(500), USDC(500), now + 30 * DAY);
+    await expect(t.connect(operator).fundVault(v, USDC(100))).to.be.revertedWithCustomError(t, 'OperatorFundingDisabled');
+    await t.connect(owner).setVaultOperatorFunding(v, true);
+    await t.connect(operator).fundVault(v, USDC(300));
+    await expect(t.connect(operator).fundVault(v, 1)).to.be.revertedWithCustomError(t, 'ExceedsTarget');
+  });
+});
