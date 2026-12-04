@@ -13,6 +13,8 @@ Legend: ✅ implemented and tested · 🟡 partial (see note) · ⛔ not done. "
 | Unauthorised action rejected | ✅ | Control-layer rejection plus an on-chain revert, with the tx hash recorded. T: agent acceptance #11, agent UI e2e |
 | HCS decision audit | ✅ | Every decision and execution anchored (SHA-256 of the full record). `server/hedera/hcs.js` |
 | Agent identity (HCS-14 / ERC-8004) | ✅ | ERC-8004 Identity Registry entry owned by the agent (`AgentIdentityRegistry.sol`; on Sepolia the reference registry `0x8004A818…` takes the same calls). Registration file at `/.well-known/agent-registration.json`. HCS-14 UAID from the Hashgraph Online SDK, published to HCS. T: `identity.test.cjs`, agent acceptance (identity) |
+| Multiple agents coordinating (extra points) | ✅ | Treasury agent pays an independent Risk Sentinel agent over x402 before risk-increasing moves; vetoes block execution; verdicts anchored to HCS. T: agent acceptance (committee) |
+| Selective disclosure / proof of capacity (§18.3 ZK) | ✅ | Groth16 payment-capacity proofs sold over x402, consent-gated, anti-probing limits, bound to invoice. T: agent acceptance (capacity proofs) |
 | x402 payment | ✅ | Official `@x402/*` SDK: Hedera exact scheme on testnet, EVM exact scheme locally. T: agent acceptance #12–13 |
 | Agent-owned account, external customer payment, paid input, delivered service | ✅ / 🟡 | Implemented and verified locally. **Real external customers must be found by the team (OD-008).** Builder wallets are excluded automatically. |
 | Verifiable revenue and expense ledger, HashScan evidence | ✅ / 🟡 | Economic ledger with tx ids, published to HCS. HashScan links appear when running on testnet. |

@@ -118,3 +118,72 @@ describe('AGENT IDENTITY: ERC-8004 + HCS-14', { timeout: 200000 }, () => {
     assert.ok(id.anchor.sequenceNumber >= 1);
   });
 });
+
+describe('PRIVATE PAYMENT-CAPACITY PROOFS (ZK, sold over x402)', { timeout: 300000 }, () => {
+  let s; let ada; let acc; let grant;
+  const call = async (method, path, body, uid = ada) => { const r = await fetch(s.url + path, { method, headers: { 'content-type': 'application/json', 'x-agapay': '1', 'x-user-id': uid }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, json: await r.json() }; };
+  before(async () => { s = await startAgentStack({ manualRuntime: true }); ada = s.app().state.users[0].id; acc = s.accountId; });
+  after(async () => { await s?.stop(); if (globalThis.curve_bn128) await globalThis.curve_bn128.terminate(); });
+
+  test('only the owner can grant; a counterparty cannot ask beyond the grant', async () => {
+    const bisi = s.app().state.users[2].id;
+    assert.equal((await call('POST', '/api/command', { command: 'createCapacityGrant', payload: { accountId: acc, counterparty: 'X', maxAmount: 1, expiresAt: '2099-01-01T00:00:00Z' } }, bisi)).json.error.code, 'FORBIDDEN');
+    grant = (await call('POST', '/api/command', { command: 'createCapacityGrant', payload: { accountId: acc, counterparty: 'Lagos Flour Mills', maxAmount: 10_000e6, expiresAt: '2099-01-01T00:00:00Z', maxAttempts: 3 } })).json.result;
+    const r = await fetch(`${s.url}/api/x402/services/capacity-proof?grant=${grant.id}&amount=20000&ref=INV-77`);
+    assert.equal(r.status, 422);
+  });
+  test('a supplier pays over x402 and receives a proof that verifies, without learning the balance', async () => {
+    const unpaid = await fetch(`${s.url}/api/x402/services/capacity-proof?grant=${grant.id}&amount=6000&ref=INV-77`);
+    assert.equal(unpaid.status, 402);
+    const r = (await call('POST', '/api/x402/demo-buy', { serviceId: 'capacity-proof', grant: grant.id, amount: 6000, ref: 'INV-77' })).json.result;
+    assert.equal(r.ok, true); assert.match(r.receipt.transaction, /^0x/);
+    assert.equal(r.publicSignals[1], String(6000e6), 'only the threshold is public');
+    assert.ok(!JSON.stringify(r).includes(String(8000e6)), 'the coverable amount (8,000) never appears');
+    const v = (await call('POST', '/api/capacity/verify', { proof: r.proof, publicSignals: r.publicSignals, statement: r.statement })).json.result;
+    assert.equal(v.valid, true, JSON.stringify(v.checks));
+    const forged = (await call('POST', '/api/capacity/verify', { proof: r.proof, publicSignals: r.publicSignals, statement: { ...r.statement, amount: 7000e6 } })).json.result;
+    assert.equal(forged.valid, false); assert.equal(forged.checks.boundToStatement, false);
+    const otherSupplier = (await call('POST', '/api/capacity/verify', { proof: r.proof, publicSignals: r.publicSignals, statement: { ...r.statement, grant: 'cg_other' } })).json.result;
+    assert.equal(otherSupplier.valid, false, 'cannot be replayed for another counterparty');
+  });
+  test('an amount the business cannot cover is refused without charging, and every attempt counts (anti-probing)', async () => {
+    const before = (await call('GET', '/api/economy')).json.result.payments.length;
+    const r = await fetch(`${s.url}/api/x402/services/capacity-proof?grant=${grant.id}&amount=9000&ref=INV-78`);
+    assert.equal(r.status, 409);
+    assert.equal((await call('GET', '/api/economy')).json.result.payments.length, before, 'not charged');
+    await call('POST', '/api/x402/demo-buy', { serviceId: 'capacity-proof', grant: grant.id, amount: 100, ref: 'INV-79' });
+    const r4 = await fetch(`${s.url}/api/x402/services/capacity-proof?grant=${grant.id}&amount=100&ref=INV-80`);
+    assert.equal(r4.status, 422); assert.match((await r4.json()).error.message, /anti-probing/);
+    const v = (await call('GET', `/api/view?account=${acc}`)).json.result;
+    assert.equal(v.agent.capacityGrants[0].attempts, 3);
+    assert.ok(v.notifications.some((n) => /capacity proof/i.test(n.title)));
+  });
+});
+
+describe('MULTI-AGENT RISK COMMITTEE: the treasury agent pays an independent risk agent before risky moves', { timeout: 200000 }, () => {
+  let s; let ada;
+  before(async () => { s = await startAgentStack({ manualRuntime: true }); ada = s.app().state.users[0].id; s.app().dispatch(ada, 'setAgentStatus', { accountId: s.accountId, status: 'active' }); });
+  after(async () => { await s?.stop(); });
+  test('approved: the review is paid over x402, recorded as an expense, and anchored with the decision', async () => {
+    const d = await s.runtime.cycle(s.accountId, { trigger: 'test' });
+    assert.equal(d.outcome, 'execute'); assert.equal(d.committee.verdict, 'approve'); assert.match(d.committee.tx, /^0x/);
+    assert.equal(s.sentinel.reviews(), 1);
+    assert.ok(s.app().eng.economy().entries.some((e) => e.kind === 'inference' && e.counterparty === 'risk-sentinel'));
+    const msgs = s.hcs.messages().map((m) => JSON.parse(m.body)); assert.ok(msgs.some((m) => m.id === d.id && m.rc === 'approve'));
+  });
+  test('vetoed: in a stressed market the risk agent blocks the move and nothing executes', async () => {
+    s.runtime.signal = { riskScore: 0.9, asOf: new Date().toISOString(), at: Date.now() };
+    const before = s.app().eng.agentView(s.accountId).chain.tokens.USDC.supplied;
+    const d = await s.runtime.cycle(s.accountId, { trigger: 'test' });
+    assert.equal(d.committee.verdict, 'veto'); assert.equal(d.outcome, 'no_action'); assert.match(d.reasonSummary, /Risk committee veto/);
+    assert.equal(d.execution, null);
+    assert.equal(s.app().eng.agentView(s.accountId).chain.tokens.USDC.supplied, before);
+  });
+  test('sentinel rules are independent and stricter', async () => {
+    const { reviewProposal } = await import('../../server/providers/risk-agent.js');
+    assert.equal(reviewProposal({ action: 'supply', amountUsd: 100, treasuryUsd: 10_000, market: { liquidityUsd: 1e6, supplyApyBps: 500 } }).verdict, 'approve');
+    assert.equal(reviewProposal({ action: 'supply', amountUsd: 5_000, treasuryUsd: 10_000, market: { liquidityUsd: 1e6, supplyApyBps: 500 } }).verdict, 'veto');
+    assert.equal(reviewProposal({ action: 'borrow', amountUsd: 10, treasuryUsd: 10_000, healthFactorAfter: 1.7 }).verdict, 'veto');
+    assert.equal(reviewProposal({ action: 'swap', amountUsd: 10, treasuryUsd: 10_000, oracleDeviationBps: 80 }).verdict, 'veto');
+  });
+});

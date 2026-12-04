@@ -13,7 +13,7 @@ installEconomy(Engine);
 const SERVER_ONLY_FIELDS = ['resolvedName', 'encrypted', 'bvnLast4', 'ninLast4', 'bvn', 'nin', 'passwordHash', 'platformAdmin', 'verifiedName'];
 const SYSTEM_COMMANDS = ['walletVerified', 'chainEvent', 'paycrestEvent', 'offrampOrderCreated', 'payoutSubmitted', 'outboxUpdate', 'setFxRate', 'onrampOrderCreated', 'outboxFailed',
   'registerAgentTreasury', 'mandateApplied', 'agentControlObserved', 'recordDecision', 'decisionAnchored', 'recordExecution', 'reconcileAgentTreasury', 'setAgentMarket',
-  'registerAgentAccount', 'economyPaymentVerified', 'economyServiceDelivered', 'economyPurchaseRecorded', 'economyAnchored'];
+  'registerAgentAccount', 'capacityAttempt', 'economyPaymentVerified', 'economyServiceDelivered', 'economyPurchaseRecorded', 'economyAnchored'];
 const publicUser = (u) => { if (!u) return u; const { passwordHash, kycSubmission, ...rest } = u; return { ...rest, kycSubmitted: !!kycSubmission }; };
 import * as agents from './agents.js';
 import { format, toUnits, fromUnits, ASSETS, MoneyError, assertAmount } from './money.js';
@@ -61,6 +61,8 @@ export function createApp(state) {
     proposeMandate: (a, p) => eng.proposeMandate(a, p),
     setAgentStatus: (a, p) => eng.setAgentStatus(a, p),
     createService: (a, p) => eng.createService(a, p),
+    createCapacityGrant: (a, p) => eng.createCapacityGrant(a, p),
+    revokeCapacityGrant: (a, p) => eng.revokeCapacityGrant(a, p),
     // Confirmed chat proposal: executed by the Payment Agent under its mandate.
     agentPay: (a, p) => {
       eng.requireAccess(a, p.accountId, 'pay');

@@ -446,6 +446,49 @@ export function installTreasuryAgent(Engine) {
       return { adjustments: report };
     },
 
+    // ======================================================== private payment-capacity proofs (ZK)
+    /** Owner consents to let one counterparty obtain ZK proofs "can pay ≥ X" (up to maxAmount, a few times). */
+    createCapacityGrant(actor, { accountId, counterparty, maxAmount, expiresAt, maxAttempts = 3 }) {
+      const acc = this.find('accounts', accountId, 'Account');
+      if (actor.type !== 'user' || this.roleFor(actor.id, acc) !== 'owner') throw new DomainError('FORBIDDEN', 'Only the owner can authorise capacity proofs');
+      this.agentTreasury(accountId);
+      if (!String(counterparty || '').trim()) throw new DomainError('VALIDATION', 'Name the counterparty');
+      if (!Number.isSafeInteger(maxAmount) || maxAmount <= 0) throw new DomainError('VALIDATION', 'Maximum amount must be positive');
+      if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) throw new DomainError('VALIDATION', 'Allow 1–10 attempts');
+      if (!Date.parse(expiresAt) || Date.parse(expiresAt) <= this.now) throw new DomainError('VALIDATION', 'Expiry must be in the future');
+      const g = { id: this.id('cg'), accountId, counterparty: String(counterparty).trim(), maxAmount, asset: 'USDC', expiresAt, maxAttempts, attempts: 0, proofs: [], status: 'active', createdAt: iso(this.now), createdBy: actor.id };
+      (this.s.capacityGrants ||= []).push(g);
+      this.audit(actor, accountId, 'zk.capacity.grant', 'ok', `${g.counterparty} ≤ ${format(maxAmount, 'USDC')}`);
+      return g;
+    },
+    revokeCapacityGrant(actor, { grantId }) {
+      const g = (this.s.capacityGrants || []).find((x) => x.id === grantId); if (!g) throw new DomainError('NOT_FOUND', 'Grant not found');
+      if (actor.type !== 'user' || this.roleFor(actor.id, this.find('accounts', g.accountId)) !== 'owner') throw new DomainError('FORBIDDEN', 'Only the owner can revoke');
+      g.status = 'revoked'; return g;
+    },
+    /** Pure check, run BEFORE payment so a counterparty is never charged for an impossible request. */
+    checkCapacityRequest(grantId, amount) {
+      const g = (this.s.capacityGrants || []).find((x) => x.id === grantId);
+      if (!g || g.status !== 'active') return { ok: false, code: 'NOT_FOUND', reason: 'No active capacity grant with that id' };
+      if (Date.parse(g.expiresAt) <= this.now) return { ok: false, code: 'EXPIRED', reason: 'This grant has expired' };
+      if (g.attempts >= g.maxAttempts) return { ok: false, code: 'LIMIT', reason: 'This grant has used all its attempts (anti-probing limit)' };
+      if (!Number.isSafeInteger(amount) || amount <= 0 || amount > g.maxAmount) return { ok: false, code: 'AMOUNT', reason: `Amount must be positive and at most the authorised ${format(g.maxAmount, 'USDC')}` };
+      return { ok: true, grant: g };
+    },
+    /** What the business can still pay after every other commitment (verified chain state). Never revealed. */
+    coverableAmount(accountId) {
+      const t = this.agentTreasury(accountId); if (!t.chain?.tokens?.USDC) return 0;
+      const u = t.chain.tokens.USDC; const s = this.eligibleSurplus(accountId, t.chain).USDC;
+      return Math.max(0, Number(u.free) + Number(u.supplied || 0) - Number(u.debt || 0) - s.reservedObligations);
+    },
+    /** SYSTEM: record an attempt (success or not: both count, so the balance can't be binary-searched). */
+    capacityAttempt(actor, { grantId, amount, ok, proofRef }) {
+      if (actor.type !== 'system') throw new DomainError('FORBIDDEN', 'System only');
+      const g = (this.s.capacityGrants || []).find((x) => x.id === grantId); if (!g) throw new DomainError('NOT_FOUND', 'Grant not found');
+      g.attempts += 1; g.proofs.push({ at: iso(this.now), amount, ok, proofRef: proofRef || null });
+      this.notify(g.accountId, ok ? 'Payment-capacity proof issued' : 'Payment-capacity proof refused', `${g.counterparty} asked about ${format(amount, 'USDC')}. ${ok ? 'A zero-knowledge proof was issued; your balance stayed private.' : 'You could not cover it after other commitments; no balance was revealed.'}`, ok ? 'info' : 'warning');
+      return g;
+    },
     setAgentMarket(actor, { accountId, market }) {
       if (actor.type !== 'system') throw new DomainError('FORBIDDEN', 'System only');
       const t = this.agentTreasury(accountId); t.market = { ...market, at: iso(this.now) };
@@ -462,6 +505,7 @@ export function installTreasuryAgent(Engine) {
         chain: t.chain || null, lastSync: t.lastSync, surplus: t.chain ? this.eligibleSurplus(accountId, t.chain) : null, decisions, market: t.market || null, vaults: t.vaults || [],
         metrics: { decisions: decisions.length, executed, rejected: decisions.filter((d) => d.outcome === 'reject').length, outcomes: (this.s.outcomes || []).filter((o) => o.accountId === accountId).length },
         reconciliation: (this.s.reconciliationRuns || []).filter((r) => r.accountId === accountId).slice(0, 10),
+        capacityGrants: (this.s.capacityGrants || []).filter((g) => g.accountId === accountId),
       };
     },
   });

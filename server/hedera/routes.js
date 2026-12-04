@@ -13,7 +13,7 @@ export async function handleAgentRoutes(ctx) {
     return send(res, 200, doc);
   }
   if (p === '/api/agent/identity' && agent?.identity) return send(res, 200, { ok: true, result: agent.identity });
-  if (!p.startsWith('/api/agent') && !p.startsWith('/api/x402') && !p.startsWith('/api/mpp') && p !== '/api/economy' && p !== '/api/hcs') return false;
+  if (!p.startsWith('/api/agent') && !p.startsWith('/api/x402') && !p.startsWith('/api/mpp') && p !== '/api/capacity/verify' && p !== '/api/economy' && p !== '/api/hcs') return false;
   const app = ctx.getApp(); const eng = app.eng;
   if (!agent?.runtime) throw new HttpError(503, 'AGENT', 'The treasury agent is not configured on this server');
   const { runtime, payments, hcs, economyHcs } = agent;
@@ -25,6 +25,44 @@ export async function handleAgentRoutes(ctx) {
   if (p === '/api/economy' && req.method === 'GET') return send(res, 200, { ok: true, result: { ...eng.economyView(), decisionTopic: hcs?.topicId || null, economyTopic: economyHcs?.topicId || null, hcsKind: hcs?.kind || null } });
   if (p === '/api/hcs' && req.method === 'GET') return send(res, 200, { ok: true, result: { topicId: hcs?.topicId, kind: hcs?.kind, messages: hcs?.messages ? hcs.messages().slice(-100).reverse() : null } });
   if (p === '/api/x402/services' && req.method === 'GET') return send(res, 200, { ok: true, result: { network: payments?.network, payTo: payments?.payTo, asset: payments?.asset, services: eng.economyView().services } });
+
+  // ------------------------------------------------------------ private payment-capacity proofs (ZK), sold over x402
+  if (p === '/api/x402/services/capacity-proof' && req.method === 'GET') {
+    if (!payments) throw new HttpError(503, 'PAYMENTS', 'Agent payments are not configured');
+    const grantId = url.searchParams.get('grant'); const ref = String(url.searchParams.get('ref') || '').slice(0, 64);
+    const amount = Math.round(Number(url.searchParams.get('amount')) * 1e6);
+    if (!ref) throw new HttpError(422, 'VALIDATION', 'Pass ?ref=<your invoice reference>');
+    const chk = eng.checkCapacityRequest(grantId, amount);
+    if (!chk.ok) throw new HttpError(chk.code === 'NOT_FOUND' ? 404 : 422, chk.code, chk.reason);
+    // Decide BEFORE charging: a counterparty never pays for a proof that cannot exist.
+    if (eng.coverableAmount(chk.grant.accountId) < amount) {
+      await exclusive(async () => { app.dispatchSystem('capacityAttempt', { grantId, amount, ok: false }); await save(); });
+      throw new HttpError(409, 'CANNOT_ATTEST', 'The business cannot attest this amount right now. You were not charged; no balance information is disclosed.');
+    }
+    let svc; try { svc = eng.priceFor('capacity-proof'); } catch (e) { throw mapErr(e); }
+    const pr = await payments.paymentRequired(`${p}?grant=${grantId}&amount=${amount / 1e6}&ref=${encodeURIComponent(ref)}`, `Payment-capacity proof for ${chk.grant.counterparty}`, svc.price);
+    const sig = req.headers['payment-signature'];
+    if (!sig) { res.setHeader('PAYMENT-REQUIRED', pr.header); return send(res, 402, pr.body); }
+    const st = await payments.settle(sig, pr.reqs);
+    if (!st.ok) { res.setHeader('PAYMENT-REQUIRED', pr.header); return send(res, 402, { ...pr.body, error: st.error }); }
+    let payment;
+    await exclusive(async () => { const r = app.dispatchSystem('economyPaymentVerified', { serviceId: svc.id, payer: String(st.payer || 'unknown'), asset: 'USDC', amount: st.amount, usd: st.amount / 1e6, txId: st.transaction, network: st.network, request: { grant: grantId, amount, ref } }); if (!r.ok) throw new HttpError(422, r.error.code, r.error.message); payment = r.result; await save(); });
+    const { issueCapacityProof } = await import('./capacity.js');
+    const out = await issueCapacityProof({ app, hcs, grant: chk.grant, amount, ref });
+    await exclusive(async () => {
+      app.dispatchSystem('capacityAttempt', { grantId, amount, ok: out.ok, proofRef: payment.id });
+      if (out.ok) { (app.state.capacityRoots ||= []).push({ root: out.root, anchor: out.anchor }); app.dispatchSystem('economyServiceDelivered', { paymentId: payment.id, outputHash: digest(out.publicSignals) }); }
+      await save();
+    });
+    res.setHeader('PAYMENT-RESPONSE', st.header);
+    return send(res, 200, { ok: true, result: { ...out, receipt: { paymentId: payment.id, transaction: st.transaction, url: payments.txUrl(st.transaction), amount: st.amount } } });
+  }
+  if (p === '/api/capacity/verify' && req.method === 'POST') {
+    const b = await readBody(req);
+    const { verifyCapacityProof } = await import('./capacity.js');
+    const r = await verifyCapacityProof({ hcs, ...b, anchoredRoots: new Set((app.state.capacityRoots || []).map((x) => x.root)) });
+    return send(res, 200, { ok: true, result: r });
+  }
 
   // ------------------------------------------------------------ x402 paywall: the agent sells its services
   const m = /^\/api\/x402\/services\/([a-z0-9-]+)$/.exec(p);
@@ -70,9 +108,10 @@ export async function handleAgentRoutes(ctx) {
   if (p === '/api/x402/demo-buy' && req.method === 'POST') {
     if (!agent.demoBuyer) throw new HttpError(404, 'NOT_FOUND', 'Demo customer exists only in the local simulation; real customers pay with their own x402 client');
     const b = await readBody(req);
-    const target = `http://${req.headers.host}/api/x402/services/${encodeURIComponent(b.serviceId)}?target=${encodeURIComponent(b.target)}`;
+    const q = b.serviceId === 'capacity-proof' ? `grant=${encodeURIComponent(b.grant)}&amount=${encodeURIComponent(b.amount)}&ref=${encodeURIComponent(b.ref)}` : `target=${encodeURIComponent(b.target)}`;
+    const target = `http://${req.headers.host}/api/x402/services/${encodeURIComponent(b.serviceId)}?${q}`;
     const r0 = await fetch(target); const body0 = await r0.json();
-    if (r0.status !== 402) throw new HttpError(502, 'X402', 'Expected a 402 payment request');
+    if (r0.status !== 402) throw new HttpError(r0.status === 409 ? 409 : 502, body0?.error?.code || 'X402', body0?.error?.message || 'Expected a 402 payment request');
     const pr = agent.demoBuyer.getPaymentRequiredResponse((n) => r0.headers.get(n), body0);
     const payload = await agent.demoBuyer.createPaymentPayload(pr);
     const r1 = await fetch(target, { headers: agent.demoBuyer.encodePaymentSignatureHeader(payload) });

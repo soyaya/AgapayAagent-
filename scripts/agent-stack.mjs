@@ -20,6 +20,7 @@ import { reviewDecision } from '../server/llm.js';
 import { startDataProvider } from '../server/providers/x402-data-provider.js';
 import { computeUaid, registerAgentIdentity } from '../server/hedera/identity.js';
 import { MppPayments } from '../server/hedera/mpp.js';
+import { startRiskAgent } from '../server/providers/risk-agent.js';
 
 const U = (x, d = 6) => ethers.parseUnits(String(x), d);
 const RAY = 10n ** 27n;
@@ -74,6 +75,9 @@ export async function startAgentStack({ port = 0, dataDir, manualRuntime = false
   const payments = await AgentPayments.local({ rpcUrl: node.rpcUrl, usdcAddress: sim.usdc.target, payTo: sim.agent.address, buyerKey: sim.agent.privateKey, facilitatorKey: sim.facilitator.privateKey, log });
   const vendorPayments = await AgentPayments.local({ rpcUrl: node.rpcUrl, usdcAddress: sim.usdc.target, payTo: sim.vendor.address, buyerKey: sim.vendor.privateKey, facilitatorKey: sim.facilitator.privateKey, log });
   const vendor = await startDataProvider({ payments: vendorPayments, priceUsdUnits: 10_000 });
+  const sentinelW = ethers.Wallet.createRandom();
+  const sentinelPayments = await AgentPayments.local({ rpcUrl: node.rpcUrl, usdcAddress: sim.usdc.target, payTo: sentinelW.address, buyerKey: sentinelW.privateKey, facilitatorKey: sim.facilitator.privateKey, log });
+  const sentinel = await startRiskAgent({ payments: sentinelPayments, priceUsdUnits: 20_000 });
   const defi = new HederaDeFi({ provider: node.provider, agentSigner: sim.agent, ownerSigner: sim.owner, vault: sim.vault.target, tokens: sim.tokens, protocols: sim.protocols, simulated: true, network: 'local-sim', log });
   let runtime; const identity = {};
   const mpp = await MppPayments.create({ chainId: 31337, currency: sim.usdc.target, recipient: sim.agent.address, settlerSigner: sim.facilitator, secretKey: ethers.hexlify(ethers.randomBytes(32)) });
@@ -82,7 +86,7 @@ export async function startAgentStack({ port = 0, dataDir, manualRuntime = false
   const srv = await startServer({
     port, dataDir, log, mode: 'demo', manualRuntime,
     agent: async ({ getApp, exclusive, save }) => {
-      runtime = new AgentRuntime({ getApp, exclusive, save, reviewer: process.env.ANTHROPIC_API_KEY ? reviewDecision : null, hcs, payments, dataProviderUrl: vendor.url, log, cycleMs: 60_000 });
+      runtime = new AgentRuntime({ getApp, exclusive, save, reviewer: process.env.ANTHROPIC_API_KEY ? reviewDecision : null, hcs, payments, dataProviderUrl: vendor.url, riskAgentUrl: sentinel.url, log, cycleMs: 60_000 });
       return { runtime, payments, mpp, hcs, economyHcs: hcs, demoBuyer: customer, identity, info: { network: 'local-sim', simulated: true, vault: sim.vault.target, agent: sim.agent.address, payTo: sim.agent.address, x402: payments.network, hcsTopic: hcs.topicId } };
     },
   });
@@ -97,7 +101,7 @@ export async function startAgentStack({ port = 0, dataDir, manualRuntime = false
     app.eng.createObligation({ type: 'user', id: ada }, { accountId: acc.id, name: 'Lagos Flour Mills — December stock', asset: 'USDC', amount: Number(U(6_000)), dueDate: d(5), beneficiaryAddress: sim.supplier.address, beneficiaryName: 'Lagos Flour Mills', category: 'supplier', priority: 1 });
     app.eng.createObligation({ type: 'user', id: ada }, { accountId: acc.id, name: 'VAT remittance', asset: 'USDC', amount: Number(U(3_000)), dueDate: d(20), category: 'tax', priority: 2 });
   }
-  app.dispatchSystem('registerAgentAccount', { network: 'local-sim', accountId: sim.agent.address, evmAddress: sim.agent.address, simulated: true, providers: [{ id: 'market-signal', name: 'Market risk signal (x402 vendor)', url: vendor.url, priceUsd: 0.01 }] });
+  app.dispatchSystem('registerAgentAccount', { network: 'local-sim', accountId: sim.agent.address, evmAddress: sim.agent.address, simulated: true, providers: [{ id: 'market-signal', name: 'Market risk signal (x402 vendor)', url: vendor.url, priceUsd: 0.01 }, { id: 'risk-sentinel', name: 'Risk Sentinel agent (x402)', url: sentinel.url, priceUsd: 0.02 }] });
   app.state.economy.startingUsd = 5;
   // On-chain identity: ERC-8004 registry entry owned by the agent + HCS-14 UAID, published to the audit topic.
   const registry = await deploy(deployer, 'AgentIdentityRegistry');
@@ -108,8 +112,8 @@ export async function startAgentStack({ port = 0, dataDir, manualRuntime = false
   identity.uaid = await computeUaid({ network: 'local-sim', nativeId: `eip155:${chainId}:${sim.agent.address}` });
   identity.anchor = await hcs.publish({ t: 'agapay.identity', v: 1, uaid: identity.uaid, erc8004: `eip155:${chainId}:${registry.target}:${agentId}`, payTo: sim.agent.address });
   await runtime.attach(acc.id, defi, { owner: sim.owner.address, agent: sim.agent.address, protocols: { saucerswap: sim.protocols.router, bonzo: sim.protocols.pool, oracle: sim.protocols.oracle } });
-  return { node, sim, srv, mppCustomer, app: () => srv.app, url: `http://127.0.0.1:${srv.port}`, accountId: acc.id, runtime, hcs, payments, vendor, customer, defi,
-    stop: async () => { await srv.close(); await vendor.close(); node.stop(); } };
+  return { node, sim, srv, mppCustomer, sentinel, app: () => srv.app, url: `http://127.0.0.1:${srv.port}`, accountId: acc.id, runtime, hcs, payments, vendor, customer, defi,
+    stop: async () => { await srv.close(); await vendor.close(); await sentinel.close(); node.stop(); } };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

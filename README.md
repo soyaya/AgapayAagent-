@@ -26,6 +26,24 @@ Every decision, executed or rejected, is anchored to the **Hedera Consensus Serv
 | **AI reviews, deterministic code decides limits.** | Claude (optional) picks among options that **already passed every control**, or decides to wait, and explains why. It cannot invent actions, change amounts or bypass a check (§60). Balances, interest, LTV, health factor, slippage and authorisation are all deterministic code. |
 | **Two independent walls.** | The off-chain Financial Control Layer runs the 15-step §63 sequence. Then the on-chain **AgapayMandateVault** enforces the critical rules again: mandate version and expiry, approved tokens and protocols, per-transaction and daily caps, oracle-bounded slippage, health-factor floor, LTV ceiling, emergency pause, and protected funds that can never become collateral. A refused action can be pushed on-chain to *prove* the contract refuses it (a reverted transaction on HashScan). |
 
+## Two things nobody else has
+
+**1. Private payment-capacity proofs (zero-knowledge, sold over x402).** A supplier asks: "can this business pay my 6,000 USDC invoice?"
+- The owner grants that supplier consent, capped at a maximum amount, an expiry and 3 attempts.
+- The supplier pays the agent $0.50 over x402.
+- The agent builds a snapshot of every treasury's verified coverable amount (free + deployed − debt − *other* obligations), anchors its root to HCS, and issues a Groth16 proof that `coverable ≥ 6,000`.
+- The proof is bound to the grant, amount and invoice reference, so it can't be replayed for another counterparty.
+
+The supplier learns one bit, never the balance. Impossible requests are refused *before* payment. Every attempt counts toward the limit, so nobody can binary-search the balance. Anyone can verify at `POST /api/capacity/verify`.
+
+**2. A multi-agent risk committee.** Before any risk-increasing move (supply, swap or borrow), the treasury agent **pays an independent Risk Sentinel agent over x402** for a second opinion. The Sentinel applies its own stricter rules: concentration, exit liquidity, oracle deviation, health factor and market stress.
+- **Veto:** the move doesn't happen.
+- **Approve:** the paid review becomes a data source of the decision.
+- **Records:** both verdicts are anchored to HCS, and the fee is booked as an agent expense.
+- **No review available:** risk-increasing moves wait; de-risking moves (repay, withdraw) never do.
+
+On testnet, point `AGENT_RISK_AGENT_URL` at another team's agent to make this cross-team.
+
 ## Run it
 
 Requirements: Node 20+.
@@ -142,7 +160,7 @@ npm run test:all     # ~410 automated tests: syntax, unit, acceptance, HTTP, Pos
 | `test/contracts` | 63 | Treasury, lending pool, **AgapayMandateVault** (17), exploit PoCs (incl. H-01/H-02), invariant fuzzing |
 | `test/zk` | 12 | Groth16 circuits and on-chain verifiers |
 | `test/live` | 16 | Real local EVM + Paycrest sandbox end to end |
-| `test/agent` | 13 | **§130 acceptance workflow**, MPP, ERC-8004 + HCS-14 identity, through the API: execute, reject off- and on-chain, earn, buy, reconcile, suspend, revoke, re-mandate |
+| `test/agent` | 19 | **§130 acceptance workflow**, MPP, ERC-8004 + HCS-14 identity, ZK payment-capacity proofs, multi-agent risk committee, through the API: execute, reject off- and on-chain, earn, buy, reconcile, suspend, revoke, re-mandate |
 | `test/e2e` | 17 + 9 + 8 | Chromium: fiat demo, live EVM UI, **agent UI** |
 
 See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for the smart-contract vulnerability research: every finding was exploited first, then fixed.

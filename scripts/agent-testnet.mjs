@@ -88,14 +88,14 @@ export async function startAgentTestnet({ port = 3000, env = process.env } = {})
   const srv = await startServer({
     port, mode: 'demo', log, env: { ...env, AGAPAY_DEMO: '1' },
     agent: async ({ getApp, exclusive, save }) => {
-      runtime = new AgentRuntime({ getApp, exclusive, save, reviewer: process.env.ANTHROPIC_API_KEY ? reviewDecision : null, hcs, economyHcs, payments, dataProviderUrl: cfg.dataProviderUrl, log, cycleMs: Number(env.AGENT_CYCLE_MS || 5 * 60_000) });
+      runtime = new AgentRuntime({ getApp, exclusive, save, reviewer: process.env.ANTHROPIC_API_KEY ? reviewDecision : null, hcs, economyHcs, payments, dataProviderUrl: cfg.dataProviderUrl, riskAgentUrl: env.AGENT_RISK_AGENT_URL || null, log, cycleMs: Number(env.AGENT_CYCLE_MS || 5 * 60_000) });
       return { runtime, payments, hcs, economyHcs, identity, info: { network: 'hedera-testnet', simulated: false, vault: vaultAddress, agent: cfg.agentAccountId, payTo: cfg.agentAccountId, x402: payments?.network || null, hcsTopic: hcs.topicId, economyTopic: economyHcs.topicId, explorer: cfg.explorer } };
     },
   });
   const app = srv.app;
   let acc = app.state.accounts.find((a) => a.name === 'Hedera Treasury');
   if (!acc) acc = app.eng.createAccount({ ownerType: 'org', ownerId: app.state.organizations[0].id, name: 'Hedera Treasury', baseCurrency: 'USDC', assets: ['USDC', 'WHBAR', 'SAUCE'] });
-  app.dispatchSystem('registerAgentAccount', { network: 'hedera-testnet', accountId: cfg.agentAccountId, evmAddress: agent.address, explorer: cfg.explorer, simulated: false, builderAccounts: String(env.AGENT_BUILDER_ACCOUNTS || '').split(',').map((x) => x.trim()).filter(Boolean).concat([owner.address]), providers: cfg.dataProviderUrl ? [{ id: 'market-signal', name: 'External x402 data provider', url: cfg.dataProviderUrl, priceUsd: 0.01 }] : [] });
+  app.dispatchSystem('registerAgentAccount', { network: 'hedera-testnet', accountId: cfg.agentAccountId, evmAddress: agent.address, explorer: cfg.explorer, simulated: false, builderAccounts: String(env.AGENT_BUILDER_ACCOUNTS || '').split(',').map((x) => x.trim()).filter(Boolean).concat([owner.address]), providers: [...(cfg.dataProviderUrl ? [{ id: 'market-signal', name: 'External x402 data provider', url: cfg.dataProviderUrl, priceUsd: 0.01 }] : []), ...(env.AGENT_RISK_AGENT_URL ? [{ id: 'risk-sentinel', name: 'External risk agent (x402)', url: env.AGENT_RISK_AGENT_URL, priceUsd: 0.02 }] : [])] });
   // ERC-8004 identity on Hedera (registry deployed once and reused) + HCS-14 UAID published to HCS.
   try {
     let registry = env.AGENT_IDENTITY_REGISTRY || JSON.parse(fs.readFileSync(stateFile, 'utf8')).identityRegistry;

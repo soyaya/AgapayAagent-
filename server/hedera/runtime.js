@@ -4,8 +4,8 @@ import { digest } from './hcs.js';
 import { stableJson } from '../../src/engine/treasury-agent.js';
 
 export class AgentRuntime {
-  constructor({ getApp, exclusive, save, hcs, economyHcs = null, payments = null, dataProviderUrl = null, log = () => {}, cycleMs = 60_000, hbarPriceUsd = () => 0.25, reviewer = null }) {
-    Object.assign(this, { getApp, exclusive, save, hcs, economyHcs: economyHcs || hcs, payments, dataProviderUrl, log, cycleMs, hbarPriceUsd, reviewer });
+  constructor({ getApp, exclusive, save, hcs, economyHcs = null, payments = null, dataProviderUrl = null, log = () => {}, cycleMs = 60_000, hbarPriceUsd = () => 0.25, reviewer = null, riskAgentUrl = null }) {
+    Object.assign(this, { getApp, exclusive, save, hcs, economyHcs: economyHcs || hcs, payments, dataProviderUrl, log, cycleMs, hbarPriceUsd, reviewer, riskAgentUrl });
     this.defi = new Map(); this.lastCycle = new Map(); this.signal = null; this.busy = new Set();
   }
   get app() { return this.getApp(); }
@@ -88,6 +88,15 @@ export class AgentRuntime {
           }
         } catch (e) { this.log(`AI review unavailable: ${e.message}`); }
       }
+      // Risk committee: pay an independent agent for a second opinion before any risk-increasing move.
+      if (planned.outcome === 'execute' && ['supply', 'swap', 'borrow'].includes(planned.chosen?.action)) {
+        const review = await this.committeeReview(accountId, planned, snap, signal);
+        planned.committee = review;
+        if (review.verdict !== 'approve') {
+          planned.outcome = request ? 'reject' : 'no_action';
+          planned.reasonSummary = review.verdict === 'veto' ? `Risk committee veto: ${review.reasons.join('; ')}` : `No independent risk review available (${review.reasons.join('; ')}); risk-increasing moves wait for a second opinion.`;
+        } else planned.dataSources.push({ name: 'x402 risk review (approve)', ts: review.at, paidTx: review.tx });
+      }
       await this.exclusive(async () => { decision = this.sys('recordDecision', planned); await this.save(); });
       await this.anchor(decision, 'decision');
       if (decision.outcome === 'reject' && force && request) return this.forceOnChain(accountId, decision, request);
@@ -109,6 +118,27 @@ export class AgentRuntime {
     } finally { this.busy.delete(accountId); }
   }
 
+  async committeeReview(accountId, plan, snap, signal) {
+    if (!this.payments || !this.riskAgentUrl) return { verdict: 'unavailable', reasons: ['no risk agent configured'] };
+    const eng = this.app.eng; const c = plan.chosen; const toks = snap.chain.tokens;
+    const sym = c.params.token || c.params.from; const t = toks[sym];
+    const amountUsd = (Number(c.params.amount ?? c.params.amountIn) / 10 ** t.decimals) * (t.price || 0);
+    const treasuryUsd = Object.values(toks).reduce((x, k) => x + ((Number(k.free) + Number(k.protected) + Number(k.supplied || 0)) / 10 ** k.decimals) * (k.price || 0), 0);
+    const mk = snap.markets[sym];
+    let oracleDeviationBps = null;
+    if (c.action === 'swap') { const dst = toks[c.params.to]; const fair = amountUsd / (dst.price || 1) * 10 ** dst.decimals; oracleDeviationBps = Math.round((1 - c.params.quoteOut / fair) * 10000); }
+    const hfCheck = c.action === 'borrow' ? plan.candidates.find((x) => x.action === 'borrow')?.checks.find((k) => k.name === 'DeFi risk limits')?.detail : null;
+    const proposal = { action: c.action, token: sym, amountUsd, treasuryUsd, riskScore: signal?.riskScore ?? null, oracleDeviationBps, healthFactorAfter: hfCheck ? Number((/after ≈ ([\d.]+)/.exec(hfCheck) || [])[1] || NaN) : null, market: mk ? { supplyApyBps: mk.supplyApyBps, liquidityUsd: (mk.liquidity / 10 ** t.decimals) * (t.price || 0) } : null };
+    const auth = eng.authorizePurchase({ providerId: 'risk-sentinel', usdAmount: 0.02 });
+    if (!auth.ok) return { verdict: 'unavailable', reasons: auth.reasons };
+    try {
+      const r = await this.payments.buy(`${this.riskAgentUrl}/review`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(proposal) });
+      if (!r.paid || !r.body?.verdict) return { verdict: 'unavailable', reasons: [`risk agent did not answer (${r.status})`] };
+      await this.exclusive(async () => { this.sys('economyPurchaseRecorded', { kind: 'inference', providerId: 'risk-sentinel', asset: 'USDC', amount: r.payment.amount, usd: r.payment.amount / 1e6, txId: r.payment.transaction, network: r.payment.network, purpose: `risk review: ${c.action}`, responseHash: (await import('./hcs.js')).digest(r.body) }); await this.save(); });
+      return { ...r.body, tx: r.payment.transaction, proposal };
+    } catch (e) { return { verdict: 'unavailable', reasons: [e.message] }; }
+  }
+
   /** Off-chain controls said no; prove the vault contract says no too (spec §140 "unauthorised action rejected"). */
   async forceOnChain(accountId, decision, request) {
     const defi = this.defi.get(accountId);
@@ -125,7 +155,7 @@ export class AgentRuntime {
 
   async anchor(d, phase) {
     if (!d || !this.hcs) return null;
-    const msg = { t: `agapay.${phase}`, v: 1, id: d.id, cap: d.capability, out: d.outcome, act: d.chosen?.action || null, tok: d.chosen?.params?.token || d.chosen?.params?.from || null, amt: d.chosen?.params?.amount ?? d.chosen?.params?.amountIn ?? null, mv: d.mandateVersion, ex: d.execution?.status || null, tx: d.execution?.txHash || null, h: digest(stableJson({ ...d, anchors: undefined, anchor: undefined })) };
+    const msg = { t: `agapay.${phase}`, v: 1, id: d.id, cap: d.capability, out: d.outcome, act: d.chosen?.action || null, tok: d.chosen?.params?.token || d.chosen?.params?.from || null, amt: d.chosen?.params?.amount ?? d.chosen?.params?.amountIn ?? null, mv: d.mandateVersion, ex: d.execution?.status || null, tx: d.execution?.txHash || null, rc: d.committee?.verdict || null, h: digest(stableJson({ ...d, anchors: undefined, anchor: undefined })) };
     try {
       const a = await this.hcs.publish(msg);
       await this.exclusive(async () => { this.sys('decisionAnchored', { decisionId: d.id, anchor: { ...a, phase, hash: msg.h } }); await this.save(); });

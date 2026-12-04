@@ -7,6 +7,7 @@ import { format } from './money.js';
 
 export const DEFAULT_SERVICES = [
   { id: 'treasury-health-report', name: 'Treasury Health Report', description: 'Liquidity, obligations coverage, DeFi exposure and a 30-day forecast for any Hedera account or Agapay treasury.', price: 250000, asset: 'USDC', unit: 'report' },
+  { id: 'capacity-proof', name: 'Private Payment-Capacity Proof', description: 'Zero-knowledge proof that an Agapay business can pay your invoice after all its other commitments — without revealing its balance. Requires the business’s grant.', price: 500000, asset: 'USDC', unit: 'proof' },
   { id: 'defi-opportunity-scan', name: 'DeFi Opportunity Scan', description: 'Live SaucerSwap and Bonzo opportunities ranked for a given balance and risk limit.', price: 100000, asset: 'USDC', unit: 'scan' },
 ];
 
