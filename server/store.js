@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const LOCK_KEY = 727272;
+// Canonical JSON (sorted keys) so change detection is independent of JSONB's key reordering.
+const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v ?? null));
 const keyOf = (collection, item) => collection === 'memberships' ? `${item.orgId}:${item.userId}` : String(item.id);
 
 export class JsonStore {
@@ -32,7 +34,9 @@ export class PgStore {
   constructor({ databaseUrl, log = console.log, pool }) { this.databaseUrl = databaseUrl; this.log = log; this.kind = 'postgres'; this.pool = pool; this.last = new Map(); }
   async init() {
     if (!this.pool) { const { default: pg } = await import('pg'); this.pool = new pg.Pool({ connectionString: this.databaseUrl, max: 4 }); }
+    this.pool.on('error', (e) => this.log(`postgres pool: ${e.message}`));
     this.lockClient = await this.pool.connect();
+    this.lockClient.on('error', (e) => this.log(`postgres: ${e.message}`));
     const { rows } = await this.lockClient.query('SELECT pg_try_advisory_lock($1) AS ok', [LOCK_KEY]);
     if (!rows[0].ok) { this.lockClient.release(); throw new Error('Another Agapay process holds the database writer lock'); }
     await this.lockClient.query(`
@@ -46,30 +50,33 @@ export class PgStore {
     const meta = await this.lockClient.query('SELECT key, value FROM agapay_meta');
     if (!meta.rows.length) return null;
     const state = {};
-    for (const r of meta.rows) state[r.key] = r.value;
+    for (const r of meta.rows) if (r.key !== '__collections') state[r.key] = r.value;
+    for (const col of meta.rows.find((r) => r.key === '__collections')?.value || []) state[col] = [];
     const ents = await this.lockClient.query('SELECT collection, id, data FROM agapay_entities ORDER BY collection, (data->>\'__pos\')::int');
     for (const r of ents.rows) {
       const { __pos, ...item } = r.data;
       (state[r.collection] ||= []).push(item);
-      this.last.set(`${r.collection}\u0000${r.id}`, JSON.stringify(r.data));
+      this.last.set(`${r.collection}\u0000${r.id}`, canon(r.data));
     }
-    for (const r of meta.rows) this.last.set(`meta\u0000${r.key}`, JSON.stringify(r.value));
+    for (const r of meta.rows) this.last.set(`meta\u0000${r.key}`, canon(r.value));
     return state;
   }
   async save(state) {
     const upserts = []; const deletes = []; const metas = [];
     const seen = new Set();
+    const collections = Object.keys(state).filter((k) => Array.isArray(state[k]));
+    state = { ...state, __collections: collections };
     for (const [k, v] of Object.entries(state)) {
-      if (Array.isArray(v)) {
+      if (Array.isArray(v) && k !== '__collections') {
         v.forEach((item, pos) => {
           const id = keyOf(k, item); const key = `${k}\u0000${id}`; seen.add(key);
-          const json = JSON.stringify({ ...item, __pos: pos });
-          if (this.last.get(key) !== json) { upserts.push([k, id, json]); this.last.set(key, json); }
+          const doc = { ...item, __pos: pos }; const c = canon(doc);
+          if (this.last.get(key) !== c) { upserts.push([k, id, JSON.stringify(doc)]); this.last.set(key, c); }
         });
       } else {
         const key = `meta\u0000${k}`; seen.add(key);
-        const json = JSON.stringify(v ?? null);
-        if (this.last.get(key) !== json) { metas.push([k, json]); this.last.set(key, json); }
+        const c = canon(v ?? null);
+        if (this.last.get(key) !== c) { metas.push([k, JSON.stringify(v ?? null)]); this.last.set(key, c); }
       }
     }
     for (const key of [...this.last.keys()]) if (!seen.has(key)) { deletes.push(key.split('\u0000')); this.last.delete(key); }

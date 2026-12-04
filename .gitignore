@@ -4,3 +4,4 @@ test-results/
 contracts/artifacts/
 contracts/cache/
 .env
+zk/build/*.ptau

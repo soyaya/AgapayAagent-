@@ -40,7 +40,7 @@ describe('LIVE: on-chain treasury + Paycrest end to end', { timeout: 240000 }, (
     admin = client(s.url); ada = client(s.url); lender = client(s.url);
     wAda = await s.wallet('20000'); wLender = await s.wallet('20000');
   });
-  after(async () => { await s?.stop(); });
+  after(async () => { await s?.stop(); if (globalThis.curve_bn128) await globalThis.curve_bn128.terminate(); });
 
   test('auth: sign-up, duplicate email, weak password, wrong password, session required', async () => {
     assert.equal((await admin.signup('Compliance Officer', 'admin@agapay.test')).status, 201);
@@ -199,6 +199,27 @@ describe('LIVE: on-chain treasury + Paycrest end to end', { timeout: 240000 }, (
     const body = JSON.stringify({ event: 'payment_order.settled', data: { id: 'x' } });
     assert.equal((await fetch(`${s.url}/api/webhooks/paycrest`, { method: 'POST', body })).status, 401);
     assert.equal((await fetch(`${s.url}/api/webhooks/paycrest`, { method: 'POST', body, headers: { 'x-paycrest-signature': 'ab'.repeat(32) } })).status, 401);
+  });
+
+  test('zero-knowledge: snapshot published on-chain, private ≥ threshold proof verified on-chain, solvency proven against live reserves', async () => {
+    assert.equal((await ada.call('POST', '/api/zk/snapshot', {})).status, 403, 'only platform staff publish snapshots');
+    const snap = await admin.call('POST', '/api/zk/snapshot', {});
+    assert.equal(snap.status, 200, JSON.stringify(snap.json));
+    assert.ok(snap.json.result.tx, 'snapshot root published on-chain');
+    const bal = (await view()).balances.find((b) => b.asset === 'USDC');
+    const total = bal.operating + bal.vaultTotal;
+    const proof = await ada.call('POST', '/api/zk/prove-threshold', { accountId: org, threshold: String(total - 1), context: 'Lagos Capital · loan request 42' });
+    assert.equal(proof.status, 200, JSON.stringify(proof.json));
+    assert.ok(!JSON.stringify(proof.json.result).includes(String(total)), 'exact balance not revealed');
+    const ver = (await lender.call('POST', '/api/zk/verify', proof.json.result)).json.result;
+    assert.deepEqual([ver.valid, ver.onchain, ver.snapshotKnown], [true, true, true]);
+    const tampered = { ...proof.json.result, publicSignals: [proof.json.result.publicSignals[0], String(total * 10), proof.json.result.publicSignals[2]] };
+    assert.equal((await lender.call('POST', '/api/zk/verify', tampered)).json.result.valid, false);
+    assert.equal((await ada.call('POST', '/api/zk/prove-threshold', { accountId: org, threshold: String(total + 1) })).status, 422, 'cannot prove more than you have');
+    const sol = await admin.call('POST', '/api/zk/solvency', {});
+    assert.equal(sol.status, 200, JSON.stringify(sol.json));
+    assert.equal(sol.json.result.reserves, (await s.usdc.balanceOf(treasury.target)).toString(), 'reserves read from chain');
+    assert.ok(sol.json.result.tx, 'solvency proof verified and recorded on-chain');
   });
 
   test('ledger and chain agree after everything', async () => {
