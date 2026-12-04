@@ -25,6 +25,7 @@ const STATUS_PILL = {
 const pill = (s, label) => `<span class="pill ${STATUS_PILL[s] ?? ''}"><span class="dot"></span>${esc(label || String(s).replace(/_/g, ' '))}</span>`;
 const sevPill = (s) => `<span class="pill ${{ critical: 'bad', high: 'bad', medium: 'warn', low: '' }[s]}">${esc(s)}</span>`;
 
+const CHANGES = {};
 const NAV = [
   ['dashboard', '◧', 'Dashboard'], ['vaults', '⬡', 'Vaults'], ['budgets', '◔', 'Budgets'], ['payments', '⇄', 'Payments'],
   ['obligations', '☰', 'Invoices & Suppliers'], ['treasury', '◭', 'Treasury'], ['approvals', '✓', 'Approvals'],
@@ -38,6 +39,7 @@ async function boot() {
   if (S.cfg.mode === 'live') {
     S.client = remoteClient({ live: true, onAuthLost: () => S.live?.showAuth() });
     const live = await import('./live-ui.js');
+    if (S.cfg?.agent) { const ag = await import('./agent-ui.js'); S.agentNav = ag.AGENT_NAV; ag.install(liveContext()); }
     S.live = live.install(liveContext());
     if (!(await S.live.ensureSession())) return;
     await S.live.afterLogin();
@@ -45,6 +47,7 @@ async function boot() {
     return;
   }
   S.client = standalone ? localClient() : remoteClient();
+  if (S.cfg?.agent) { const ag = await import('./agent-ui.js'); S.agentNav = ag.AGENT_NAV; ag.install(liveContext()); }
   let saved = null; try { saved = JSON.parse(localStorage.getItem('agapay-ui') || 'null'); } catch { /* ignore */ }
   const first = await S.client.me();
   const uid = saved?.user && first.users.find((u) => u.id === saved.user) ? saved.user : first.users[0].id;
@@ -97,7 +100,7 @@ function render() {
   <div class="shell ${S.chatOpen ? 'chat-open' : ''}">
     <aside class="side">
       <div class="logo"><div class="logo-mark">A</div><div>Agapay<small>by MihasPay</small></div></div>
-      ${NAV.map(([id, ico, label]) => `<button class="nav-btn ${S.page === id ? 'active' : ''}" data-act="nav" data-id="${id}"><span class="ico">${ico}</span>${label}${id === 'approvals' && pend ? `<span class="badge">${pend}</span>` : ''}${id === 'exceptions' && exc ? `<span class="badge">${exc}</span>` : ''}</button>`).join('')}
+      ${(S.v.agent && S.agentNav ? S.agentNav : NAV).map(([id, ico, label]) => `<button class="nav-btn ${S.page === id ? 'active' : ''}" data-act="nav" data-id="${id}"><span class="ico">${ico}</span>${label}${id === 'approvals' && pend ? `<span class="badge">${pend}</span>` : ''}${id === 'exceptions' && exc ? `<span class="badge">${exc}</span>` : ''}</button>`).join('')}
       <div class="side-foot">Every amount has an allocation.<br>Every obligation has a deadline.<br>Every vault has a purpose.</div>
     </aside>
     <div class="main">
@@ -114,7 +117,7 @@ function render() {
         <button class="btn ${S.chatOpen ? '' : 'primary'} sm" data-act="chat">✦ ${S.chatOpen ? 'Hide' : 'Ask'} AI</button>
         ${S.drawer ? drawer() : ''}
       </div>
-      <div class="content">${(PAGES[S.page] || PAGES.dashboard)()}</div>
+      <div class="content">${(S.v.agent && PAGES[`ag_${S.page}`] ? PAGES[`ag_${S.page}`] : PAGES[S.page] || PAGES.dashboard)()}</div>
     </div>
     ${S.chatOpen ? chatPanel() : ''}
   </div>
@@ -390,7 +393,7 @@ function memoryCard() {
 function chatPanel() {
   return `<aside class="chat"><div class="chat-h"><div class="av">✦</div><div class="grow"><b>Financial Orchestrator</b><small>Answers link to records · actions need your confirmation</small></div><button class="btn sm ghost" data-act="chat" aria-label="Close assistant">✕</button></div>
   <div class="msgs">${S.chat.map((m, i) => `<div class="msg ${m.who}">${md(m.text)}${m.links?.length ? `<div class="links">${m.links.map((l) => `<button data-act="goto" data-type="${l.type}" data-id="${esc(l.id)}">${esc(l.label)} ↗</button>`).join('')}</div>` : ''}${m.proposal && !m.done ? `<div class="confirm"><button class="btn sm primary" data-act="confirmProp" data-i="${i}">${esc(m.proposal.label)}</button><button class="btn sm" data-act="dismissProp" data-i="${i}">Cancel</button></div>` : ''}${m.done ? `<div class="muted small" style="margin-top:6px">${esc(m.done)}</div>` : ''}</div>`).join('')}</div>
-  <div class="chips">${['How much money do I have available?', 'What payments are due this week?', 'Can we afford ₦2m of stock?', 'Why did this payment fail?', 'Show my cash-flow forecast'].map((q) => `<button data-act="ask" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+  <div class="chips">${(S.v.agent ? ['Review my treasury', 'Supply 1,000 USDC to Bonzo', 'Swap 500 USDC to WHBAR', 'Can you put the payroll vault into Bonzo?', 'What payments are due this week?'] : ['How much money do I have available?', 'What payments are due this week?', 'Can we afford ₦2m of stock?', 'Why did this payment fail?', 'Show my cash-flow forecast']).map((q) => `<button data-act="ask" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
   <form class="chat-in" data-form="chat"><input name="q" aria-label="Ask the Financial Orchestrator" placeholder="Ask, or e.g. “Pay Eko Beverages 200k”" autocomplete="off"><button class="btn primary">Send</button></form></aside>`;
 }
 async function askAI(q) {
@@ -598,11 +601,20 @@ const ACTIONS = {
   ask: (d) => askAI(d.q),
   goto: (d) => {
     const map = { vault: 'vaults', obligation: 'obligations', budget: 'budgets', transaction: 'payments', recipient: 'obligations', approval: 'approvals', exception: 'exceptions', allocationRun: 'budgets' };
+    if (d.type === 'agentDecision') { openModal('agDecision', { id: d.id }); return; }
     if (d.type === 'view') S.page = d.id; else if (d.type === 'transaction') { openModal('txn', { id: d.id }); return; } else S.page = map[d.type] || S.page;
     render();
   },
   confirmProp: async (d) => {
     const m = S.chat[Number(d.i)];
+    if (m.proposal.command.startsWith('agent:')) { // treasury agent: same Financial Control Layer + vault on-chain
+      m.done = '… agent evaluating'; render();
+      const r = await S.client.raw('POST', m.proposal.command === 'agent:run' ? '/api/agent/run' : '/api/agent/request', m.proposal.payload);
+      const dd = r.result;
+      m.done = !r.ok ? `✕ ${r.error.message}` : dd.outcome === 'execute' ? (dd.execution?.status === 'confirmed' ? `✓ Executed on-chain: ${dd.reasonSummary}` : `✕ ${dd.execution?.status}: ${dd.execution?.error || ''}`) : `${dd.outcome === 'reject' ? '✕' : 'ℹ'} ${dd.reasonSummary}`;
+      if (r.ok) m.links = [{ type: 'agentDecision', id: dd.id, label: 'Decision record' }];
+      await refresh(); render(); return;
+    }
     const r = await S.client.command(m.proposal.command, m.proposal.payload);
     if (!r.ok) { m.done = `✕ ${r.error.message}`; } else {
       const t = r.result; m.done = t.status === 'awaiting_approval' ? '⏸ Sent for approval: outside the agent mandate or above the threshold.' : t.status === 'rejected' ? `✕ Rejected by the control layer: ${t.failureReason}` : `✓ ${t.status.replace(/_/g, ' ')} (${t.id})`;
@@ -632,12 +644,13 @@ document.addEventListener('submit', async (e) => {
 });
 document.addEventListener('change', async (e) => {
   const el = e.target.closest('[data-change]'); if (!el) return;
-  if (el.dataset.change === 'account') { S.accountId = el.value; await refresh(); render(); }
+  if (el.dataset.change === 'account') { S.accountId = el.value; S.agentFc = null; await refresh(); if (S.v.agent && !(S.agentNav || []).some(([id]) => id === S.page)) S.page = 'dashboard'; render(); }
+  if (CHANGES[el.dataset.change]) CHANGES[el.dataset.change](el.value, el);
   if (el.dataset.change === 'user') { await switchUser(el.value, S.accountId); S.chat.push({ who: 'ai', text: `You're now acting as ${S.me.user.name} (${S.v?.role}). Permissions and approvals follow this role.` }); render(); }
   if (el.dataset.change === 'role') await cmd('addMember', { orgId: S.v.org.id, userId: el.dataset.id, role: el.value }, 'Role updated');
 });
 
 function liveContext() {
-  return { S, NAV, PAGES, ACTIONS, FORMS, MODALS, render, refresh, cmd, toast, openModal, closeModal, header, esc, fm, md, pill, sevPill, can, base, byId, fmtDate, fmtTime, units, unitsOr0, format, fromUnits, toUnits, $root, chatGreeting: () => S.chat.push({ who: 'ai', text: `Hello ${S.me.user.name.split(' ')[0]}, I'm your Financial Orchestrator. Ask me about your cash, obligations, vaults or forecast.` }) };
+  return { S, NAV, PAGES, CHANGES, lineChart, ACTIONS, FORMS, MODALS, render, refresh, cmd, toast, openModal, closeModal, header, esc, fm, md, pill, sevPill, can, base, byId, fmtDate, fmtTime, units, unitsOr0, format, fromUnits, toUnits, $root, chatGreeting: () => S.chat.push({ who: 'ai', text: `Hello ${S.me.user.name.split(' ')[0]}, I'm your Financial Orchestrator. Ask me about your cash, obligations, vaults or forecast.` }) };
 }
 boot().catch((e) => { $root.innerHTML = `<div class="boot">Failed to start: ${esc(e.message)}</div>`; console.error(e); });

@@ -42,6 +42,21 @@ export async function handleAgentRoutes(ctx) {
     return send(res, 200, { ok: true, result: { ...report, receipt: { paymentId: payment.id, transaction: st.transaction, url: payments.txUrl(st.transaction), amount: st.amount, asset: payments.asset, network: st.network, outputHash } } });
   }
 
+  // ------------------------------------------------------------ demo customer (local simulation only)
+  if (p === '/api/x402/demo-buy' && req.method === 'POST') {
+    if (!agent.demoBuyer) throw new HttpError(404, 'NOT_FOUND', 'Demo customer exists only in the local simulation; real customers pay with their own x402 client');
+    const b = await readBody(req);
+    const target = `http://${req.headers.host}/api/x402/services/${encodeURIComponent(b.serviceId)}?target=${encodeURIComponent(b.target)}`;
+    const r0 = await fetch(target); const body0 = await r0.json();
+    if (r0.status !== 402) throw new HttpError(502, 'X402', 'Expected a 402 payment request');
+    const pr = agent.demoBuyer.getPaymentRequiredResponse((n) => r0.headers.get(n), body0);
+    const payload = await agent.demoBuyer.createPaymentPayload(pr);
+    const r1 = await fetch(target, { headers: agent.demoBuyer.encodePaymentSignatureHeader(payload) });
+    const j = await r1.json();
+    if (!r1.ok) throw new HttpError(402, 'X402', j.error || 'Payment failed');
+    return send(res, 200, { ok: true, result: j.result });
+  }
+
   // ------------------------------------------------------------ authenticated agent operations
   requireCsrf(req);
   const uid = currentUser(req, url);

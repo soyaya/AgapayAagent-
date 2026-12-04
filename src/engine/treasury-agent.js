@@ -24,7 +24,6 @@ export const DEFAULT_POLICY = {
 const BPS = 10_000;
 const usd = (units, decimals, price) => (Number(units) / 10 ** decimals) * price;
 const units = (usdAmount, decimals, price) => Math.floor((usdAmount / price) * 10 ** decimals);
-const sha = async (s) => { const { createHash } = await import('node:crypto'); return createHash('sha256').update(s).digest('hex'); };
 export const stableJson = (x) => JSON.stringify(x, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((kk) => [kk, v[kk]])) : typeof v === 'bigint' ? v.toString() : v));
 
 export function installTreasuryAgent(Engine) {
@@ -258,7 +257,7 @@ export function installTreasuryAgent(Engine) {
       const outcome = ctx.request ? (chosen && !stop.length ? 'execute' : 'reject') : stop.length ? 'stop' : chosen ? 'execute' : 'no_action';
       const rejectedReq = ctx.request && cands.find((c) => c.requested);
       const reasonSummary = outcome === 'execute' ? chosen.rationale
-        : outcome === 'reject' ? `Rejected: ${[...stop, ...(rejectedReq?.checks || []).filter((k) => !k.ok).map((k) => k.detail)].join('; ')}`
+        : outcome === 'reject' ? `Rejected: ${[...stop, ...(rejectedReq?.checks || []).filter((k) => !k.ok).map((k) => `${k.name} (${k.detail})`)].join('; ')}`
         : outcome === 'stop' ? `Stopped: ${stop.join('; ')}` : 'Nothing to do: obligations are covered, no idle surplus clears the yield threshold, and risk is within limits.';
       return {
         trigger: ctx.trigger || 'schedule', accountId, network: t.network, simulated: t.simulated,
@@ -293,7 +292,7 @@ export function installTreasuryAgent(Engine) {
       const spendSym = c.params.token || c.params.from;
       if (spends && tok) ck('available balance', amount > 0 && amount <= Number(tok.free), `${format(amount, spendSym)} of ${format(Number(tok.free), spendSym)} free (protected vault funds excluded)`);
       else ck('available balance', amount > 0, amount > 0 ? 'withdraw / borrow add liquidity' : 'amount must be positive');
-      if (['supply', 'swap'].includes(c.action) && surplus?.[spendSym]) ck('reserve requirements', amount <= surplus[spendSym].eligible, `${format(amount, spendSym)} ≤ eligible surplus ${format(surplus[spendSym].eligible, spendSym)}`);
+      if (['supply', 'swap'].includes(c.action) && surplus?.[spendSym]) ck('reserve requirements', amount <= surplus[spendSym].eligible, `${format(amount, spendSym)} ${amount <= surplus[spendSym].eligible ? '≤' : 'exceeds'} eligible surplus ${format(surplus[spendSym].eligible, spendSym)}`);
       else ck('reserve requirements', true, c.action === 'pay_obligation' ? 'paying a reserved obligation' : 'reduces or does not use reserves');
       if (tok?.limits && ['supply', 'swap', 'pay_obligation', 'borrow'].includes(c.action)) {
         const lim = tok.limits;
@@ -449,7 +448,7 @@ export function installTreasuryAgent(Engine) {
       return {
         network: t.network, simulated: t.simulated, vault: t.vault, owner: t.owner, agent: t.agent, explorer: t.explorer, status: t.status, statusAt: t.statusAt || null,
         mandate: this.activeAgentMandate(accountId), mandates: t.mandates, pendingMandate: t.pendingMandate, policy: t.policy, tokens: t.tokens, protocols: t.protocols,
-        chain: t.chain || null, lastSync: t.lastSync, decisions, market: t.market || null, vaults: t.vaults || [],
+        chain: t.chain || null, lastSync: t.lastSync, surplus: t.chain ? this.eligibleSurplus(accountId, t.chain) : null, decisions, market: t.market || null, vaults: t.vaults || [],
         metrics: { decisions: decisions.length, executed, rejected: decisions.filter((d) => d.outcome === 'reject').length, outcomes: (this.s.outcomes || []).filter((o) => o.accountId === accountId).length },
         reconciliation: (this.s.reconciliationRuns || []).filter((r) => r.accountId === accountId).slice(0, 10),
       };
@@ -457,4 +456,3 @@ export function installTreasuryAgent(Engine) {
   });
 }
 
-export { sha };

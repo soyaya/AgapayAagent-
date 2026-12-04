@@ -17,9 +17,9 @@ import { startServer } from '../server/server.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-export async function startHardhatNode(port) {
+export async function startHardhatNode(port, { recordReverts = false } = {}) {
   port ||= await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, 'node_modules/hardhat/internal/cli/cli.js'), 'node', '--port', String(port), '--config', path.join(ROOT, 'hardhat.config.cjs')], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [path.join(ROOT, 'node_modules/hardhat/internal/cli/cli.js'), 'node', '--port', String(port), '--config', path.join(ROOT, 'hardhat.config.cjs')], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(recordReverts ? { HH_RECORD_REVERTS: '1' } : {}) } });
   let out = '';
   child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
   const rpcUrl = `http://127.0.0.1:${port}`;

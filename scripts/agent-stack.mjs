@@ -61,7 +61,7 @@ export async function deployHederaSim({ provider, deployer, log = () => {} }) {
 }
 
 export async function startAgentStack({ port = 0, dataDir, manualRuntime = false, log = () => {} } = {}) {
-  const node = await startHardhatNode();
+  const node = await startHardhatNode(0, { recordReverts: true });
   const deployer = await node.provider.getSigner(0);
   const sim = await deployHederaSim({ provider: node.provider, deployer, log });
   dataDir ||= fs.mkdtempSync(path.join(os.tmpdir(), 'agapay-agent-'));
@@ -73,11 +73,12 @@ export async function startAgentStack({ port = 0, dataDir, manualRuntime = false
   const vendor = await startDataProvider({ payments: vendorPayments, priceUsdUnits: 10_000 });
   const defi = new HederaDeFi({ provider: node.provider, agentSigner: sim.agent, ownerSigner: sim.owner, vault: sim.vault.target, tokens: sim.tokens, protocols: sim.protocols, simulated: true, network: 'local-sim', log });
   let runtime;
+  const customer = await AgentPayments.localBuyer({ usdcAddress: sim.usdc.target, buyerKey: sim.customer.privateKey });
   const srv = await startServer({
     port, dataDir, log, mode: 'demo', manualRuntime,
     agent: async ({ getApp, exclusive, save }) => {
       runtime = new AgentRuntime({ getApp, exclusive, save, hcs, payments, dataProviderUrl: vendor.url, log, cycleMs: 60_000 });
-      return { runtime, payments, hcs, economyHcs: hcs, info: { network: 'local-sim', simulated: true, vault: sim.vault.target, agent: sim.agent.address, payTo: sim.agent.address, x402: payments.network, hcsTopic: hcs.topicId } };
+      return { runtime, payments, hcs, economyHcs: hcs, demoBuyer: customer, info: { network: 'local-sim', simulated: true, vault: sim.vault.target, agent: sim.agent.address, payTo: sim.agent.address, x402: payments.network, hcsTopic: hcs.topicId } };
     },
   });
   const app = srv.app;
@@ -94,7 +95,6 @@ export async function startAgentStack({ port = 0, dataDir, manualRuntime = false
   app.dispatchSystem('registerAgentAccount', { network: 'local-sim', accountId: sim.agent.address, evmAddress: sim.agent.address, simulated: true, providers: [{ id: 'market-signal', name: 'Market risk signal (x402 vendor)', url: vendor.url, priceUsd: 0.01 }] });
   app.state.economy.startingUsd = 5;
   await runtime.attach(acc.id, defi, { owner: sim.owner.address, agent: sim.agent.address, protocols: { saucerswap: sim.protocols.router, bonzo: sim.protocols.pool, oracle: sim.protocols.oracle } });
-  const customer = await AgentPayments.localBuyer({ usdcAddress: sim.usdc.target, buyerKey: sim.customer.privateKey });
   return { node, sim, srv, app: () => srv.app, url: `http://127.0.0.1:${srv.port}`, accountId: acc.id, runtime, hcs, payments, vendor, customer, defi,
     stop: async () => { await srv.close(); await vendor.close(); node.stop(); } };
 }

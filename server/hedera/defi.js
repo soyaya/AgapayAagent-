@@ -177,7 +177,11 @@ export class HederaDeFi {
     const [fn, args] = this.callFor(action, params, ctx);
     let reason = null; try { await this.vault[fn].staticCall(...args); } catch (e) { reason = this.decodeError(e); }
     const data = this.vaultIface.encodeFunctionData(fn, args);
-    const tx = await this.agentSigner.sendTransaction({ to: this.vaultAddress, data, gasLimit: 400_000n });
+    let tx;
+    try { tx = await this.agentSigner.sendTransaction({ to: this.vaultAddress, data, gasLimit: 400_000n }); } catch (e) {
+      this.agentSigner.reset?.();
+      return { status: 'rejected_onchain', txHash: null, url: null, reason: reason || this.decodeError(e), note: 'the node refused to include the reverting transaction' };
+    }
     let r = null; try { r = await tx.wait(); } catch (e) { r = e.receipt || null; }
     return { status: r && r.status === 1 ? 'confirmed' : 'rejected_onchain', txHash: tx.hash, url: this.txUrl(tx.hash), reason };
   }

@@ -18,7 +18,9 @@ module.exports = {
   solidity: { version: '0.8.24', settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'cancun' } },
   paths: { sources: './contracts', tests: './test/contracts', artifacts: './contracts/artifacts', cache: './contracts/cache' },
   networks: {
-    hardhat: {},
+    // Like Hedera, the local node records reverted transactions (status 0) instead of refusing them.
+    hardhat: process.env.HH_RECORD_REVERTS === '1' ? { throwOnTransactionFailures: false } : {},
+    hederaTestnet: { url: process.env.HEDERA_RPC_URL || 'https://testnet.hashio.io/api', accounts, chainId: 296 },
     localhost: { url: 'http://127.0.0.1:8545' },
     sepolia: { url: process.env.SEPOLIA_RPC_URL || 'https://ethereum-sepolia-rpc.publicnode.com', accounts, chainId: 11155111 },
     arbitrumSepolia: { url: process.env.ARBITRUM_SEPOLIA_RPC_URL || 'https://sepolia-rollup.arbitrum.io/rpc', accounts, chainId: 421614 },

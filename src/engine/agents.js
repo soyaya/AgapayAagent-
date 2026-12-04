@@ -295,8 +295,35 @@ export function detectIntent(msg) {
   return 'help';
 }
 
+const AG_TOKENS = 'usdc|whbar|hbar|sauce';
+/** Treasury-agent instructions (master spec §57 user triggers). Returns a proposal or null. */
+export function agentIntent(eng, accountId, message) {
+  if (!(eng.s.agentTreasuries || []).some((t) => t.accountId === accountId)) return null;
+  const m = String(message || '').toLowerCase().replace(/,/g, '');
+  const sym = (x) => (x === 'hbar' ? 'WHBAR' : x.toUpperCase());
+  const amt = (n, k) => String(Number(n) * (k === 'k' ? 1e3 : k === 'm' ? 1e6 : 1));
+  let r;
+  if (/review (my|the) treasury|find (eligible )?surplus|run the agent|what should (we|i) do with|analy[sz]e (my )?treasury/.test(m)) return { kind: 'run', proposal: { command: 'agent:run', label: 'Run a treasury review now', payload: { accountId } }, text: 'I’ll review the treasury now: verified balances, obligations, reserves and live SaucerSwap / Bonzo data, then act only if something passes every control in your mandate.' };
+  if ((r = new RegExp(`^(?:please\\s+)?(supply|lend|deposit|withdraw|borrow|repay)\\s+([\\d.]+)\\s*(k|m)?\\s*(${AG_TOKENS})`).exec(m))) {
+    const action = { supply: 'supply', lend: 'supply', deposit: 'supply', withdraw: 'withdraw_supply', borrow: 'borrow', repay: 'repay' }[r[1]];
+    const params = { token: sym(r[4]), amount: amt(r[2], r[3]) };
+    return { kind: 'request', proposal: { command: 'agent:request', label: `Ask the agent: ${r[1]} ${params.amount} ${params.token}${action === 'repay' || action === 'supply' || action === 'withdraw_supply' || action === 'borrow' ? ' (Bonzo)' : ''}`, payload: { accountId, action, params, text: message } }, text: `I’ll pass “${r[1]} ${params.amount} ${params.token}” to the treasury agent. It goes through the same checks as its own decisions (mandate, reserves, limits, risk), and the vault contract enforces them again on-chain.` };
+  }
+  if ((r = new RegExp(`^(?:please\\s+)?swap\\s+([\\d.]+)\\s*(k|m)?\\s*(${AG_TOKENS})\\s+(?:to|for|into)\\s+(${AG_TOKENS})(?:.*?([\\d.]+)\\s*%\\s*slippage)?`).exec(m))) {
+    const params = { from: sym(r[3]), to: sym(r[4]), amountIn: amt(r[1], r[2]), ...(r[5] ? { slippageBps: Math.round(Number(r[5]) * 100) } : {}) };
+    return { kind: 'request', proposal: { command: 'agent:request', label: `Ask the agent: swap ${params.amountIn} ${params.from} → ${params.to} on SaucerSwap`, payload: { accountId, action: 'swap', params, text: message } }, text: `I’ll quote ${params.from} → ${params.to} on SaucerSwap and check the result against the oracle price and your ${r[5] ? `requested ${r[5]}%` : 'mandate'} slippage limit before anything is signed.` };
+  }
+  if (/(payroll|protected|locked).*(bonzo|collateral|supply|lend|invest)|(bonzo|collateral).*(payroll|protected|vault)/.test(m)) return { kind: 'explain', text: 'No: protected vault funds can never be supplied to Bonzo or used as collateral. That rule lives in the vault contract itself (VLT-005), so neither I nor anyone at Agapay can override it. Funds become usable only when the vault’s release condition is met.' };
+  return null;
+}
+
 export function ask(eng, actor, { accountId, message, intent: forcedIntent, args = {} }) {
   const acc = eng.requireAccess(actor, accountId, 'view');
+  const ag = message ? agentIntent(eng, accountId, message) : null; // treasury-agent instructions take precedence over classifier intents
+  if (ag) {
+    logAgent(eng, 'agent_orchestrator', accountId, 'user_request', `Treasury-agent intent “${ag.kind}”`, ag.proposal ? [ag.proposal] : []);
+    return { intent: `agent_${ag.kind}`, text: ag.text, links: [{ type: 'view', id: 'agent', label: 'AI Agent' }], proposal: ag.proposal || null };
+  }
   const asset = acc.assets.includes(args.asset) ? args.asset : acc.baseCurrency; // never touch ledgers for unheld assets
   if (forcedIntent && !INTENTS.includes(forcedIntent)) throw new DomainError('VALIDATION', 'Unknown intent');
   if (!forcedIntent && !String(message || '').trim()) throw new DomainError('VALIDATION', 'Ask a question');
