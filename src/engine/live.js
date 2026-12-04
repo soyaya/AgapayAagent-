@@ -485,6 +485,9 @@ export const liveMethods = {
     this.post({ accountId: acc.id, txnId: txn.id, memo: `${txn.memo || 'Payout'} (sent to Paycrest)`, lines: [{ gl: this.clearingGl(acc.id).id, debit: amount, credit: 0 }, { gl: this.operatingGl(acc.id, 'USDC').id, debit: 0, credit: amount }] });
     txn.fundedAt = iso(this.now); txn.chainTx = evidence.txHash;
     this.event(txn, 'pending_settlement', `USDC sent to Paycrest on-chain (${evidence.txHash.slice(0, 10)}…); awaiting bank payout`);
+    // Replay any provider events that arrived before the funding was confirmed.
+    const order = (this.s.paycrestOrders || []).find((o) => o.txnId === txn.id && o.deferred?.length);
+    if (order) { const pending = order.deferred; order.deferred = []; for (const d of pending) this.paycrestEvent({ type: 'system', id: 'replay' }, { event: d.event, data: d.data }); }
     return { funded: txn.id };
   },
   /** Verified Paycrest webhook. */
@@ -494,13 +497,18 @@ export const liveMethods = {
     if (!order) return { ignored: 'unknown order' };
     const key = `${data.id}:${event}`;
     if ((this.s.webhookSeen ||= {})[key]) return { duplicate: true };
-    this.s.webhookSeen[key] = iso(this.now);
-    order.status = data.status || order.status;
-    if (order.direction === 'onramp') return this.onrampEvent(order, event, data);
+    if (order.direction === 'onramp') { this.s.webhookSeen[key] = iso(this.now); order.status = data.status || order.status; return this.onrampEvent(order, event, data); }
     const txn = this.find('transactions', order.txnId);
     const acc = this.find('accounts', txn.accountId);
+    if (['payment_order.settled', 'payment_order.refunded'].includes(event) && !txn.fundedAt) {
+      // Race: the provider can report before our indexer has confirmed the on-chain funding.
+      // Hold the event on the order and replay it from markFunded(); do NOT mark it as seen yet.
+      (order.deferred ||= []).push({ event, data, at: iso(this.now) });
+      return { deferred: true };
+    }
+    this.s.webhookSeen[key] = iso(this.now);
+    order.status = data.status || order.status;
     if (event === 'payment_order.settled') {
-      if (!txn.fundedAt) { this.raiseException({ accountId: acc.id, category: 'reconciliation', severity: 'high', reason: `Paycrest reports ${order.id} settled before Agapay saw the on-chain funding`, recommendedAction: 'Wait for confirmations, then reconcile', records: [{ type: 'transaction', id: txn.id }] }); return { deferred: true }; }
       if (txn.status === 'settled') return { duplicate: true };
       this.post({ accountId: acc.id, txnId: txn.id, memo: `${txn.memo || 'Payout'} (bank payout confirmed)`, lines: [{ gl: this.glFor(acc, txn.destination, 'USDC', false).id, debit: txn.amount, credit: 0 }, { gl: this.clearingGl(acc.id).id, debit: 0, credit: txn.amount }] });
       txn.settledAt = iso(this.now); txn.paycrest.paymentReference = data.paymentReference || null;

@@ -193,6 +193,23 @@ export async function startServer(opts = {}) {
         const uid = currentUser(req, url);
         try { return send(res, 200, { ok: true, result: app.adminView(uid) }); } catch (e) { return fail(res, STATUS[e.code] || 403, e.code || 'FORBIDDEN', e.message); }
       }
+      if (url.pathname === '/api/admin/approve-loan') {
+        requireMethod(req, 'POST'); requireCsrf(req);
+        const uid = currentUser(req, url);
+        if (!app.state.users.find((u) => u.id === uid)?.platformAdmin) throw new HttpError(403, 'FORBIDDEN', 'Platform lending desk access required');
+        if (!chain?.operator) throw new HttpError(503, 'CHAIN', 'No chain configured');
+        const b = await readBody(req);
+        const loan = (app.state.chainLoans || []).find((l) => l.id === String(b.loanId));
+        if (!loan || loan.status !== 'requested') throw new HttpError(409, 'LOAN', 'Loan is not awaiting approval');
+        const borrower = app.state.accounts.find((a) => a.id === loan.borrowerAccountId);
+        const lenderAcc = app.state.accounts.find((a) => a.id === loan.lenderAccountId);
+        if (!borrower || !lenderAcc || !app.eng.isVerified(borrower) || !app.eng.isVerified(lenderAcc)) throw new HttpError(422, 'LOAN', 'Both parties must be KYC/KYB-verified Agapay accounts');
+        const ownersOf = (acc) => acc.ownerType === 'user' ? [acc.ownerId] : app.state.memberships.filter((m) => m.orgId === acc.ownerId && m.role === 'owner').map((m) => m.userId);
+        if (ownersOf(borrower).some((x) => ownersOf(lenderAcc).includes(x))) throw new HttpError(422, 'LOAN', 'Borrower and lender share a beneficial owner (self-dealing)');
+        try { await chain.send(() => chain.treasury.approveLoan(loan.id)); } catch (e) { throw new HttpError(422, 'LOAN', e.message); }
+        if (runtime) await runtime.index();
+        return send(res, 200, { ok: true });
+      }
       if (url.pathname === '/api/banks') { currentUser(req, url); return send(res, 200, { ok: true, result: await banks() }); }
       if (url.pathname === '/api/banks/verify') {
         requireMethod(req, 'POST'); requireCsrf(req);

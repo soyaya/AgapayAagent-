@@ -3,14 +3,17 @@
 //  - local:  runs the same engine in the browser (standalone demo build)
 import { createApp, seedDemo } from '../src/engine/api.js';
 
-export function remoteClient() {
+export function remoteClient({ live = false, onAuthLost } = {}) {
   let user = null;
   const j = async (url, opts = {}) => {
-    const r = await fetch(url, { ...opts, headers: { 'content-type': 'application/json', 'x-user-id': user || '', ...(opts.headers || {}) } });
+    const headers = { 'content-type': 'application/json', 'x-agapay': '1', ...(live ? {} : { 'x-user-id': user || '' }), ...(opts.headers || {}) };
+    const r = await fetch(url, { ...opts, headers, credentials: 'same-origin' });
+    if (r.status === 401 && live && onAuthLost && !url.includes('/api/auth/')) onAuthLost();
     return r.json();
   };
   return {
-    mode: 'server',
+    mode: 'server', live,
+    raw: (method, url, body) => j(url, { method, body: body ? JSON.stringify(body) : undefined }),
     setUser(u) { user = u; },
     me: async () => (await j('/api/me')).result,
     view: async (acc) => { const r = await j(`/api/view?account=${encodeURIComponent(acc)}`); if (!r.ok) throw new Error(r.error.message); return r.result; },

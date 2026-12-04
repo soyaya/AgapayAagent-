@@ -34,6 +34,16 @@ const NAV = [
 // ---------------- boot ----------------
 async function boot() {
   const standalone = window.AGAPAY_STANDALONE || !(await fetch('/api/health').then((r) => r.ok).catch(() => false));
+  S.cfg = standalone ? { mode: 'demo', demo: true } : (await fetch('/api/config').then((r) => r.json())).result;
+  if (S.cfg.mode === 'live') {
+    S.client = remoteClient({ live: true, onAuthLost: () => S.live?.showAuth() });
+    const live = await import('./live-ui.js');
+    S.live = live.install(liveContext());
+    if (!(await S.live.ensureSession())) return;
+    await S.live.afterLogin();
+    setInterval(async () => { if (S.modal || document.visibilityState !== 'visible' || !S.v) return; try { await refresh(); render(); } catch { /* transient */ } }, 5000);
+    return;
+  }
   S.client = standalone ? localClient() : remoteClient();
   let saved = null; try { saved = JSON.parse(localStorage.getItem('agapay-ui') || 'null'); } catch { /* ignore */ }
   const first = await S.client.me();
@@ -93,18 +103,18 @@ function render() {
     <div class="main">
       <div class="top">
         <div class="pill-select"><label>Account</label><select data-change="account">${S.me.accounts.map((a) => `<option value="${a.id}" ${a.id === S.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>
-        <div class="pill-select"><label>Acting as</label><select data-change="user">${S.me.users.map((u) => `<option value="${u.id}" ${u.id === S.me.user.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></div>
+        ${S.cfg?.mode === 'live' ? `<span class="pill">${esc(S.me.user.name)}</span><button class="btn sm ghost" data-act="logout">Sign out</button>` : `<div class="pill-select"><label>Acting as</label><select data-change="user">${S.me.users.map((u) => `<option value="${u.id}" ${u.id === S.me.user.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></div>`}
         <span class="pill brand">${esc(S.v.role)}</span>
         ${S.v.verified ? '<span class="pill good">✓ KYC/KYB verified</span>' : '<span class="pill warn">Verification pending</span>'}
         <div class="grow"></div>
-        <div class="clock" title="Simulated date. Advance time to run schedules, settlements and agents."><span class="muted small">Today</span> <b>${fmtDate(S.v.today)}</b>
+        ${S.cfg?.demo !== false ? `<div class="clock" title="Simulated date. Advance time to run schedules, settlements and agents."><span class="muted small">Today</span> <b>${fmtDate(S.v.today)}</b>
           <button class="btn sm" data-act="tick" data-days="1">+1 day</button><button class="btn sm" data-act="tick" data-days="7">+7</button><button class="btn sm" data-act="tick" data-days="30">+30</button></div>
-        <button class="btn sm" data-act="settle" title="Simulate provider and blockchain confirmations">⟳ Confirm settlements</button>
+        <button class="btn sm" data-act="settle" title="Simulate provider and blockchain confirmations">⟳ Confirm settlements</button>` : `<span class="pill ${S.v.settlement === 'chain' ? 'info' : 'warn'}">${S.v.settlement === 'chain' ? `⛓ ${esc(S.cfg.network || 'on-chain')}` : 'Sandbox settlement'}</span>`}
         <button class="icon-btn" data-act="drawer" title="Notifications" aria-label="Notifications${unread ? `, ${unread} unread` : ''}">🔔${unread ? `<span class="n">${unread}</span>` : ''}</button>
         <button class="btn ${S.chatOpen ? '' : 'primary'} sm" data-act="chat">✦ ${S.chatOpen ? 'Hide' : 'Ask'} AI</button>
         ${S.drawer ? drawer() : ''}
       </div>
-      <div class="content">${PAGES[S.page]()}</div>
+      <div class="content">${(PAGES[S.page] || PAGES.dashboard)()}</div>
     </div>
     ${S.chatOpen ? chatPanel() : ''}
   </div>
@@ -189,7 +199,7 @@ PAGES.dashboard = () => {
   return `${header(`Good day, ${esc(S.me.user.name.split(' ')[0])}`, `${esc(S.v.org ? S.v.org.name + ' · ' + S.v.org.segment : 'Personal finances')} · overview in ${a}`,
     `${can('deposit') ? '<button class="btn" data-act="modal" data-m="deposit">+ Add funds</button>' : ''}${can('pay') ? '<button class="btn primary" data-act="modal" data-m="pay">Send payment</button>' : ''}`)}
   <div class="grid g4">
-    <div class="card stat hero"><div class="label">Total financial position</div><div class="value">${fm(b.total, a)}</div><div class="hint">${others.map((o) => `${fm(o.total, o.asset)}`).join(' · ') || 'operating + vaults'}</div></div>
+    <div class="card stat hero"><div class="label">Total financial position</div><div class="value">${fm(b.total, a)}</div><div class="hint">${S.v.settlement === 'chain' && S.v.fx?.['USDC/NGN'] ? `≈ ${fm(Math.floor(b.total * Number(S.v.fx['USDC/NGN'].rate) / 1e4), 'NGN')} at ₦${esc(Number(S.v.fx['USDC/NGN'].rate).toLocaleString())}/USDC` : others.map((o) => `${fm(o.total, o.asset)}`).join(' · ') || 'operating + vaults'}</div></div>
     <div class="card stat"><div class="label">Available operating funds</div><div class="value">${fm(b.free, a)}</div><div class="hint">after ${fm(b.earmarked, a)} reserved${b.holds ? ` · ${fm(b.holds, a)} in flight` : ''}</div></div>
     <div class="card stat"><div class="label">Protected in vaults</div><div class="value">${fm(b.vaultTotal, a)}</div><div class="hint">${fm(b.vaultLocked, a)} locked by vault rules</div></div>
     <div class="card stat"><div class="label">Obligations · next 30 days</div><div class="value">${fm(up30.reduce((s, o) => s + o.outstanding, 0), a)}</div><div class="hint">${up30.length} due · ${up30.filter((o) => o.shortfall).length ? `<span style="color:var(--bad)">${up30.filter((o) => o.shortfall).length} under-funded</span>` : 'all reserved'}</div></div>
@@ -317,7 +327,7 @@ PAGES.agents = () => `${header('AI agents', 'Agents act only through approved wo
 
 PAGES.ledger = () => {
   const tb = S.v.trialBalance;
-  return `${header('Ledger & reconciliation', 'The double-entry ledger is the internal source of truth. Bank and blockchain records are settlement evidence, matched by the Bookkeeping Agent.', `<button class="btn" data-act="unmatched">Simulate unidentified bank credit</button>${can('agent.run') ? '<button class="btn primary" data-act="runAgents">✦ Reconcile now</button>' : ''}`)}
+  return `${header('Ledger & reconciliation', 'The double-entry ledger is the internal source of truth. Bank and blockchain records are settlement evidence, matched by the Bookkeeping Agent.', `${S.cfg?.demo !== false ? '<button class="btn" data-act="unmatched">Simulate unidentified bank credit</button>' : ''}${can('agent.run') ? '<button class="btn primary" data-act="runAgents">✦ Reconcile now</button>' : ''}`)}
   <div class="grid g2"><div class="card"><div class="card-h"><h2 class="grow">Trial balance</h2>${tb.balanced ? '<span class="pill good">✓ Balanced</span>' : '<span class="pill bad">Unbalanced</span>'}</div>
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ledger account</th><th>Type</th><th class="r">Debits</th><th class="r">Credits</th><th class="r">Balance</th></tr></thead><tbody>
     ${tb.rows.map((r) => `<tr><td>${esc(r.name || r.code)}</td><td><span class="pill">${r.type}</span></td><td class="r">${fm(r.debits, r.asset)}</td><td class="r">${fm(r.credits, r.asset)}</td><td class="r" style="font-weight:600">${fm(r.balance, r.asset)}</td></tr>`).join('')}
@@ -598,4 +608,7 @@ document.addEventListener('change', async (e) => {
   if (el.dataset.change === 'role') await cmd('addMember', { orgId: S.v.org.id, userId: el.dataset.id, role: el.value }, 'Role updated');
 });
 
+function liveContext() {
+  return { S, NAV, PAGES, ACTIONS, FORMS, MODALS, render, refresh, cmd, toast, openModal, closeModal, header, esc, fm, md, pill, sevPill, can, base, byId, fmtDate, fmtTime, units, unitsOr0, format, fromUnits, toUnits, $root, chatGreeting: () => S.chat.push({ who: 'ai', text: `Hello ${S.me.user.name.split(' ')[0]}, I'm your Financial Orchestrator. Ask me about your cash, obligations, vaults or forecast.` }) };
+}
 boot().catch((e) => { $root.innerHTML = `<div class="boot">Failed to start: ${esc(e.message)}</div>`; console.error(e); });

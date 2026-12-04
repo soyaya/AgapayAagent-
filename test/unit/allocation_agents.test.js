@@ -230,3 +230,32 @@ describe('API façade', () => {
     assert.deepEqual(t.app.me(t.tunde).accounts.map((a) => a.ownerType), ['org'], 'members do not see the owner\'s personal account');
   });
 });
+
+describe('Live engine: Paycrest webhook ordering race', () => {
+  test('a "settled" webhook that arrives before on-chain funding is held and replayed, not lost', async () => {
+    const { createApp } = await import('../../src/engine/api.js');
+    const { emptyState } = await import('../../src/engine/engine.js');
+    const app = createApp(emptyState(Date.UTC(2026, 11, 4, 9)));
+    const e = app.eng;
+    const { user, account } = e.registerUser({ name: 'Race Test', email: 'race@x.ng', passwordHash: 'x', settlement: 'chain' });
+    user.kyc = 'verified';
+    account.chain = { ownerAddress: '0x' + '1'.repeat(40), chainAccountId: '0xabc', salt: '0x1' };
+    app.dispatchSystem('setFxRate', { rate: '1500' });
+    app.dispatchSystem('chainEvent', { name: 'Deposited', args: { accountId: '0xabc', from: '0x' + '2'.repeat(40), amount: '500000000' }, txHash: '0xd1', logIndex: 0, blockNumber: 1 });
+    const r = e.addRecipient({ type: 'user', id: user.id }, { accountId: account.id, name: 'S', institution: 'GTBINGLA', accountNumber: '0123456781', resolvedName: 'S Ltd' });
+    const t = e.pay({ type: 'user', id: user.id }, { accountId: account.id, recipientId: r.id, fiat: { currency: 'NGN', amount: 15000000 } });
+    app.dispatchSystem('offrampOrderCreated', { txnId: t.id, order: { id: 'ord1', receiveAddress: '0x' + '3'.repeat(40), amountToTransferUnits: '100500000' } });
+    app.dispatchSystem('payoutSubmitted', { txnId: t.id, ref: '0xref' });
+    // webhook first …
+    assert.equal(app.dispatchSystem('paycrestEvent', { event: 'payment_order.settled', data: { id: 'ord1', status: 'settled', paymentReference: 'NIP-1' } }).result.deferred, true);
+    assert.equal(e.find('transactions', t.id).status, 'pending_settlement');
+    // … then the indexer confirms funding: the held webhook is replayed
+    app.dispatchSystem('chainEvent', { name: 'Payout', args: { accountId: '0xabc', to: '0x' + '3'.repeat(40), amount: '100500000', ref: '0xref' }, txHash: '0xp1', logIndex: 0, blockNumber: 2 });
+    const done = e.find('transactions', t.id);
+    assert.equal(done.status, 'settled');
+    assert.equal(done.paycrest.paymentReference, 'NIP-1');
+    assert.equal(e.trialBalance(account.id).rows.find((x) => x.code === 'paycrest_clearing').balance, 0);
+    // a duplicate delivery of the same webhook is ignored
+    assert.equal(app.dispatchSystem('paycrestEvent', { event: 'payment_order.settled', data: { id: 'ord1', status: 'settled' } }).result.duplicate, true);
+  });
+});
