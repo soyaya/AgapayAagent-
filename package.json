@@ -1,0 +1,19 @@
+{
+  "name": "agapay",
+  "version": "1.0.0",
+  "description": "Agapay — AI-powered financial operating system (Phase 1: Financial Foundation)",
+  "type": "module",
+  "scripts": {
+    "start": "node server/server.js",
+    "test": "node --test test/*.test.js",
+    "build:standalone": "node scripts/build-standalone.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "esbuild": "^0.24.2",
+    "playwright-core": "^1.63.0"
+  }
+}
