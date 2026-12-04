@@ -2,12 +2,18 @@
 import { Engine, DomainError, emptyState, AGENTS, ROLE_PERMISSIONS, describeTxn, iso } from './engine.js';
 import { installLive } from './live.js';
 import { installMemory } from './memory.js';
+import { installTreasuryAgent } from './treasury-agent.js';
+import { installEconomy } from './economy.js';
 
 installLive(Engine);
 installMemory(Engine);
+installTreasuryAgent(Engine);
+installEconomy(Engine);
 // Fields only the server may set (after verifying evidence). Stripped from every user payload.
 const SERVER_ONLY_FIELDS = ['resolvedName', 'encrypted', 'bvnLast4', 'ninLast4', 'bvn', 'nin', 'passwordHash', 'platformAdmin', 'verifiedName'];
-const SYSTEM_COMMANDS = ['walletVerified', 'chainEvent', 'paycrestEvent', 'offrampOrderCreated', 'payoutSubmitted', 'outboxUpdate', 'setFxRate', 'onrampOrderCreated', 'outboxFailed'];
+const SYSTEM_COMMANDS = ['walletVerified', 'chainEvent', 'paycrestEvent', 'offrampOrderCreated', 'payoutSubmitted', 'outboxUpdate', 'setFxRate', 'onrampOrderCreated', 'outboxFailed',
+  'registerAgentTreasury', 'mandateApplied', 'agentControlObserved', 'recordDecision', 'decisionAnchored', 'recordExecution', 'reconcileAgentTreasury', 'setAgentMarket',
+  'registerAgentAccount', 'economyPaymentVerified', 'economyServiceDelivered', 'economyPurchaseRecorded', 'economyAnchored'];
 const publicUser = (u) => { if (!u) return u; const { passwordHash, kycSubmission, ...rest } = u; return { ...rest, kycSubmitted: !!kycSubmission }; };
 import * as agents from './agents.js';
 import { format, toUnits, fromUnits, ASSETS, MoneyError, assertAmount } from './money.js';
@@ -52,6 +58,9 @@ export function createApp(state) {
     remember: (a, p) => eng.remember(a, p),
     correctMemory: (a, p) => eng.correctMemory(a, p),
     forgetMemory: (a, p) => eng.forgetMemory(a, p),
+    proposeMandate: (a, p) => eng.proposeMandate(a, p),
+    setAgentStatus: (a, p) => eng.setAgentStatus(a, p),
+    createService: (a, p) => eng.createService(a, p),
     // Confirmed chat proposal: executed by the Payment Agent under its mandate.
     agentPay: (a, p) => {
       eng.requireAccess(a, p.accountId, 'pay');
@@ -230,6 +239,8 @@ export function createApp(state) {
       loans: (eng.s.chainLoans || []).filter((l) => l.borrowerAccountId === accountId || l.lenderAccountId === accountId),
       lendingOffers: (eng.s.lendingOffers || []).filter((o) => o.status === 'open' && (o.visibility === 'public' || o.accountId === accountId)),
       memories: eng.memoryView(accountId),
+      agent: eng.agentView(accountId),
+      economy: eng.economyView(accountId),
       outbox: (eng.s.outbox || []).filter((o) => o.accountId === accountId && o.status !== 'done').map(({ id, kind, status, attempts, lastError, txnId }) => ({ id, kind, status, attempts, lastError, txnId })),
       proofs: (eng.s.zkCredentials || {})[accountId] ? { snapshotRoot: eng.s.platform?.snapshot?.root || null, hasCredential: true } : { hasCredential: false },
       me: { kyc: eng.s.users.find((x) => x.id === userId)?.kyc, platformAdmin: !!eng.s.users.find((x) => x.id === userId)?.platformAdmin },

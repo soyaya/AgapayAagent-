@@ -434,11 +434,14 @@ export class Engine {
     if (!String(p.name || '').trim()) throw new DomainError('VALIDATION', 'Obligation name is required');
     assertDate(p.dueDate, 'Due date');
     if (p.recipientId) this.ownRecipient(acc.id, p.recipientId);
+    if (p.beneficiaryAddress && !/^0x[0-9a-fA-F]{40}$/.test(p.beneficiaryAddress)) throw new DomainError('VALIDATION', 'Beneficiary must be an EVM address');
+    if (p.recurrence && !['weekly', 'monthly', 'quarterly'].includes(p.recurrence)) throw new DomainError('VALIDATION', 'Recurrence must be weekly, monthly or quarterly');
     if (p.departmentId && acc.ownerType === 'org' && this.findDepartment) this.findDepartment(acc.ownerId, p.departmentId);
     const o = {
       id: this.id('obl'), accountId: acc.id, name: p.name, category: p.category || 'other', asset: p.asset,
       amount: p.amount, paid: 0, dueDate: p.dueDate, critical: !!p.critical, recipientId: p.recipientId || null,
       invoiceRef: p.invoiceRef || null, status: 'open', createdAt: iso(this.now), createdBy: actorLabel(actor), fiat, departmentId: p.departmentId || null,
+      beneficiaryAddress: p.beneficiaryAddress ? p.beneficiaryAddress.toLowerCase() : null, beneficiaryName: p.beneficiaryName || null, recurrence: p.recurrence || null, priority: Number.isInteger(p.priority) ? p.priority : 3,
     };
     this.s.obligations.push(o);
     return o;

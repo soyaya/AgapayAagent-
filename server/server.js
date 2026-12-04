@@ -14,6 +14,7 @@
 //   COOKIE_SECURE=1 behind HTTPS;  PORT
 import http from 'node:http';
 import fs from 'node:fs';
+import { handleAgentRoutes } from './hedera/routes.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, seedDemo } from '../src/engine/api.js';
@@ -61,11 +62,13 @@ export async function startServer(opts = {}) {
   const store = opts.store || await createStore({ databaseUrl: opts.databaseUrl ?? env.DATABASE_URL, dataDir, log });
   let loaded = await store.load();
   let app = loaded ? createApp(loaded) : live ? createApp(emptyState(Date.now())) : seedDemo(today9());
+  let agent = null;
   const platformInfo = () => ({
     mode: live ? 'live' : 'demo', settlement: live && chain ? 'chain' : 'simulated',
     network: chain?.network || null, chainId: chain?.chainId || null, treasuryAddress: chain?.treasuryAddress || null, tokenAddress: chain?.tokenAddress || null,
     attestationsAddress: chain?.attestationsAddress || null, operatorAddress: chain?.operatorAddress || null, explorerUrl: chain?.explorerUrl || null,
     publicRpcUrl: env.CHAIN_PUBLIC_RPC_URL || null, paycrest: !!paycrest, poolAddress: env.POOL_ADDRESS || null, testFaucet: env.CHAIN_TEST_FAUCET === '1', snapshot: app.state.platform?.snapshot || null, solvency: app.state.platform?.solvency || null,
+    agent: agent?.info || null,
   });
   app.state.platform = platformInfo();
   const save = () => store.save(app.state);
@@ -97,6 +100,12 @@ export async function startServer(opts = {}) {
     await save();
   }), 10 * 60e3) : null;
 
+  // Autonomous Treasury Agent on Hedera (master spec): wired by a factory so local-simulation and testnet
+  // stacks share one server. The factory returns { runtime, payments, hcs, economyHcs, info, close }.
+  agent = opts.agent ? await opts.agent({ getApp: () => app, exclusive, save, log }) : null;
+  app.state.platform = platformInfo();
+  if (agent?.runtime && !opts.manualRuntime) agent.runtime.start(Number(env.AGENT_TICK_MS || 15000));
+
   // Sanctions / watch-list (PRD §18.1): JSON {"names": [...], "addresses": [...]} or one entry per line.
   if (env.SANCTIONS_FILE) {
     const { setScreeningList } = await import('../src/engine/engine.js');
@@ -122,7 +131,7 @@ export async function startServer(opts = {}) {
     res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...extra });
     res.end(type === 'application/json' ? JSON.stringify(body) : body);
   };
-  const fail = (res, status, code, message) => send(res, status, { ok: false, error: { code, message } });
+  const fail = (res, status, code, message) => { if (res.headersSent) { res.end(); return; } send(res, status, { ok: false, error: { code, message } }); };
   const readRaw = (req, limit = 1e6) => new Promise((resolve, reject) => {
     const chunks = []; let size = 0;
     req.on('data', (c) => { size += c.length; if (size > limit) { reject(new HttpError(413, 'TOO_LARGE', 'Request body too large')); req.destroy(); } else chunks.push(c); });
@@ -408,6 +417,7 @@ export async function startServer(opts = {}) {
         await exclusive(async () => { app = seedDemo(today9()); app.state.platform = platformInfo(); await save(); });
         return send(res, 200, { ok: true });
       }
+      if ((await handleAgentRoutes({ req, res, url, send, readBody, currentUser, requireCsrf, HttpError, exclusive, save, getApp: () => app, agent })) !== false) return;
       if (url.pathname.startsWith('/api/')) throw new HttpError(404, 'NOT_FOUND', 'Unknown API route');
       if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Use GET');
       // static: /src/* (shared engine) and public/*
@@ -433,7 +443,7 @@ export async function startServer(opts = {}) {
       log(`Agapay ${mode} on http://localhost:${actual}  (store: ${store.kind}; chain: ${chain ? `${chain.network} ${chain.treasuryAddress}` : 'off'}; paycrest: ${paycrest ? 'on' : 'off'}; demo controls ${demo ? 'on' : 'off'})`);
       resolve({
         server, port: actual, runtime, get app() { return app; }, store,
-        close: async () => { runtime?.stop(); clearInterval(sandboxTimer); clearInterval(dailyTimer); clearInterval(notifyTimer); await new Promise((r) => server.close(r)); await queue; await store.close(); },
+        agent, close: async () => { runtime?.stop(); agent?.runtime?.stop(); await agent?.close?.(); clearInterval(sandboxTimer); clearInterval(dailyTimer); clearInterval(notifyTimer); await new Promise((r) => server.close(r)); await queue; await store.close(); },
       });
     });
   });

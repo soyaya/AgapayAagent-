@@ -8,6 +8,10 @@ export const ASSETS = {
   USD: { code: 'USD', decimals: 2, symbol: '$', kind: 'fiat' },
   EUR: { code: 'EUR', decimals: 2, symbol: '€', kind: 'fiat' },
   USDC: { code: 'USDC', decimals: 6, symbol: '', kind: 'onchain', network: 'arbitrum' },
+  // Hedera (master spec §20, §49). HTS tokens; WHBAR is the token form of HBAR used by SaucerSwap / Bonzo.
+  HBAR: { code: 'HBAR', decimals: 8, symbol: 'ℏ', kind: 'onchain', network: 'hedera' },
+  WHBAR: { code: 'WHBAR', decimals: 8, symbol: '', kind: 'onchain', network: 'hedera' },
+  SAUCE: { code: 'SAUCE', decimals: 6, symbol: '', kind: 'onchain', network: 'hedera' },
 };
 
 import { DomainError } from './errors.js';

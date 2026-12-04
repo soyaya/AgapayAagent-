@@ -1,0 +1,104 @@
+// HTTP surface for the treasury agent and the agent economy (master spec §80–88, adapted to this server).
+import { treasuryHealthReport } from './services.js';
+import { digest } from './hcs.js';
+import { ACTIONS } from '../../src/engine/treasury-agent.js';
+import { toUnits } from '../../src/engine/money.js';
+
+export async function handleAgentRoutes(ctx) {
+  const { req, res, url, send, readBody, currentUser, requireCsrf, HttpError, exclusive, save, agent } = ctx;
+  const p = url.pathname;
+  if (!p.startsWith('/api/agent') && !p.startsWith('/api/x402') && p !== '/api/economy' && p !== '/api/hcs') return false;
+  const app = ctx.getApp(); const eng = app.eng;
+  if (!agent?.runtime) throw new HttpError(503, 'AGENT', 'The treasury agent is not configured on this server');
+  const { runtime, payments, hcs, economyHcs } = agent;
+  const actorFor = (uid) => ({ type: 'user', id: uid });
+  const firstDefi = () => [...runtime.defi.values()][0];
+  const mapErr = (e) => new HttpError(e.code === 'FORBIDDEN' ? 403 : e.code === 'NOT_FOUND' ? 404 : 422, e.code || 'AGENT', e.message);
+
+  // ------------------------------------------------------------ public: economy & audit trail
+  if (p === '/api/economy' && req.method === 'GET') return send(res, 200, { ok: true, result: { ...eng.economyView(), decisionTopic: hcs?.topicId || null, economyTopic: economyHcs?.topicId || null, hcsKind: hcs?.kind || null } });
+  if (p === '/api/hcs' && req.method === 'GET') return send(res, 200, { ok: true, result: { topicId: hcs?.topicId, kind: hcs?.kind, messages: hcs?.messages ? hcs.messages().slice(-100).reverse() : null } });
+  if (p === '/api/x402/services' && req.method === 'GET') return send(res, 200, { ok: true, result: { network: payments?.network, payTo: payments?.payTo, asset: payments?.asset, services: eng.economyView().services } });
+
+  // ------------------------------------------------------------ x402 paywall: the agent sells its services
+  const m = /^\/api\/x402\/services\/([a-z0-9-]+)$/.exec(p);
+  if (m && req.method === 'GET') {
+    if (!payments) throw new HttpError(503, 'PAYMENTS', 'Agent payments are not configured');
+    let svc; try { svc = eng.priceFor(m[1]); } catch (e) { throw mapErr(e); }
+    const target = url.searchParams.get('target');
+    if (!/^0x[0-9a-fA-F]{40}$/.test(target || '')) throw new HttpError(422, 'VALIDATION', 'Pass ?target=<EVM address> to analyse');
+    const pr = await payments.paymentRequired(`${url.origin || ''}${p}?target=${target}`, `${svc.name} for ${target}`, svc.price);
+    const sig = req.headers['payment-signature'];
+    if (!sig) { res.setHeader('PAYMENT-REQUIRED', pr.header); return send(res, 402, pr.body); }
+    const st = await payments.settle(sig, pr.reqs);
+    if (!st.ok) { res.setHeader('PAYMENT-REQUIRED', pr.header); return send(res, 402, { ...pr.body, error: st.error }); }
+    let payment;
+    await exclusive(async () => { const r = app.dispatchSystem('economyPaymentVerified', { serviceId: svc.id, payer: String(st.payer || 'unknown'), asset: 'USDC', amount: st.amount, usd: st.amount / 1e6, txId: st.transaction, network: st.network, request: { target } }); if (!r.ok) throw new HttpError(422, r.error.code, r.error.message); payment = r.result; await save(); });
+    const report = await treasuryHealthReport(firstDefi(), target);
+    if (svc.id === 'defi-opportunity-scan') report.report = 'Agapay DeFi Opportunity Scan';
+    const outputHash = digest(report);
+    await exclusive(async () => { app.dispatchSystem('economyServiceDelivered', { paymentId: payment.id, outputHash }); await save(); });
+    res.setHeader('PAYMENT-RESPONSE', st.header);
+    return send(res, 200, { ok: true, result: { ...report, receipt: { paymentId: payment.id, transaction: st.transaction, url: payments.txUrl(st.transaction), amount: st.amount, asset: payments.asset, network: st.network, outputHash } } });
+  }
+
+  // ------------------------------------------------------------ authenticated agent operations
+  requireCsrf(req);
+  const uid = currentUser(req, url);
+  const body = req.method === 'POST' ? await readBody(req) : {};
+  const accountId = body.accountId || url.searchParams.get('account');
+  try { eng.requireAccess(actorFor(uid), accountId, 'view'); } catch (e) { throw mapErr(e); }
+
+  if (p === '/api/agent/forecast' && req.method === 'GET') {
+    const t = eng.agentTreasury(accountId);
+    if (!t.chain) throw new HttpError(409, 'AGENT', 'Treasury not synced yet');
+    return send(res, 200, { ok: true, result: { forecast: eng.agentForecast(accountId, t.chain, 90), surplus: eng.eligibleSurplus(accountId, t.chain) } });
+  }
+  if (p === '/api/agent/run' && req.method === 'POST') {
+    try { eng.requireAccess(actorFor(uid), accountId, 'agent.run'); } catch (e) { throw mapErr(e); }
+    const d = await runtime.cycle(accountId, { trigger: 'user' });
+    return send(res, 200, { ok: true, result: d });
+  }
+  if (p === '/api/agent/request' && req.method === 'POST') {
+    try { eng.requireAccess(actorFor(uid), accountId, 'agent.run'); } catch (e) { throw mapErr(e); }
+    const { action, force } = body; const params = { ...(body.params || {}) };
+    if (!ACTIONS.includes(action)) throw new HttpError(422, 'VALIDATION', `Unknown action ${action}`);
+    const acc = eng.find('accounts', accountId);
+    if (force && eng.roleFor(uid, acc) !== 'owner') throw new HttpError(403, 'FORBIDDEN', 'Only the owner can submit a refused action on-chain (to prove the contract refuses it)');
+    for (const k of ['amount', 'amountIn']) if (typeof params[k] === 'string') params[k] = toUnits(params[k], params.token || params.from);
+    if (action === 'swap') {
+      const q = await firstDefi().quote(params.from, params.to, params.amountIn);
+      if (!q) throw new HttpError(422, 'PROTOCOL_UNAVAILABLE', 'No SaucerSwap route for that pair');
+      params.path = q.path; params.quoteOut = q.amountOut;
+      if (params.slippageBps !== undefined) params.minOut = Math.floor(q.amountOut * (10000 - Number(params.slippageBps)) / 10000);
+    }
+    const d = await runtime.cycle(accountId, { trigger: 'user', request: { action, params, by: uid, text: body.text || `${action} ${JSON.stringify(body.params || {})}` }, force: !!force });
+    return send(res, 200, { ok: true, result: d });
+  }
+  if (p === '/api/agent/owner' && req.method === 'POST') {
+    const acc = eng.find('accounts', accountId);
+    if (eng.roleFor(uid, acc) !== 'owner') throw new HttpError(403, 'FORBIDDEN', 'Only the treasury owner can sign owner operations');
+    const defi = runtime.defi.get(accountId); if (!defi) throw new HttpError(404, 'AGENT', 'No agent treasury');
+    const a = body.args || {}; let out;
+    try {
+      switch (body.op) {
+        case 'mandate': {
+          const r = app.dispatch(uid, 'proposeMandate', { accountId, ...a });
+          if (!r.ok) throw new HttpError(422, r.error.code, r.error.message);
+          for (const [sym, l] of Object.entries(r.result.terms.tokens)) await defi.setTokenLimits(sym, l);
+          out = await defi.setMandate(r.result.terms); break;
+        }
+        case 'pause': out = await defi.setPaused(true); break;
+        case 'resume': out = await defi.setPaused(false); break;
+        case 'revoke': out = await defi.revoke(); break;
+        case 'counterparty': out = await defi.setCounterparty(a.address, a.approved !== false); break;
+        case 'createVault': out = await defi.createVault(a.token, a.target, a.targetDate, a.unlock, a.purpose); break;
+        case 'fundVault': out = await defi.fundVault(a.id, a.amount); break;
+        default: throw new HttpError(422, 'VALIDATION', `Unknown owner operation ${body.op}`);
+      }
+    } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(422, 'CHAIN', defi.decodeError(e)); }
+    await runtime.sync(accountId);
+    return send(res, 200, { ok: true, result: out });
+  }
+  throw new HttpError(404, 'NOT_FOUND', 'Unknown agent route');
+}
