@@ -5,7 +5,7 @@ Please use your **own** account. Builder accounts are excluded from the agent's 
 
 1. **Get a testnet account.** Go to https://portal.hedera.com, create a testnet account and choose **ECDSA**. Note the Account ID (`0.0.…`) and the HEX private key. Use a throwaway testnet key only.
 2. **Get free testnet USDC.** Go to https://faucet.circle.com, choose **Hedera Testnet**, enter your Account ID in the `0.0.…` format (not `0x…`) and request USDC (20 USDC is plenty).
-3. **Clone and install.** `git clone <repo-url> && cd agapay && npm install`
+3. **Clone and install** (needs Node.js 20 or newer and git): `git clone https://github.com/soyaya/AgapayAagent-.git && cd AgapayAagent- && npm install`
 4. **Buy.**
    ```
    BUYER_ACCOUNT_ID=0.0.YOURS BUYER_PRIVATE_KEY=0xYOURKEY \
