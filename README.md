@@ -189,6 +189,8 @@ Release 2 features from the earlier PRD also remain available in other accounts:
 
 Vault `0x41aAc5949B90D94d68f76bbF9506933dA451B4a6` · agent `0.0.11732371` · decisions HCS topic `0.0.11747565` · economy HCS topic `0.0.11747567`. Open any hash at `https://hashscan.io/testnet/transaction/<hash>`.
 
+Links: [vault](https://hashscan.io/testnet/contract/0x41aAc5949B90D94d68f76bbF9506933dA451B4a6) · [decisions topic](https://hashscan.io/testnet/topic/0.0.11747565) · [economy topic](https://hashscan.io/testnet/topic/0.0.11747567) · USDC token `0.0.429274` · ERC-8004 identity registry `0x48190acef63e2d032FB3Ac6496d626a3166Ba198`. Books snapshot: [EVIDENCE.md](EVIDENCE.md).
+
 | What | Transaction |
 |---|---|
 | Owner approves the payee through the vault | `0x5e190284f086eccd18eed9bc6017db57a548f51c4a7be642f8fc54b3508543ac` |
@@ -196,6 +198,10 @@ Vault `0x41aAc5949B90D94d68f76bbF9506933dA451B4a6` · agent `0.0.11732371` · de
 | **Autonomous** swap of 1.13 USDC to cover a 28.58 WHBAR obligation shortfall | `0x82a2be192dfda72722f8f7837a7ca9ee646d64dbc8e3a74683ed99386668421d` |
 | **Autonomous** payment of the 50 WHBAR obligation to the approved payee | `0x166f91920edbef85ee777453c8f52825477084198331314c4cf329847c905bbf` |
 | x402 sale of a treasury report ($0.25) | receipt `0.0.9185802@1796487812.823909939` |
+| Vault contract rejects a forced oversized swap (`ExceedsPerTx`) | `0x332533d34c823a0b39cd7aeba6dd35c6f057c9ea86aac5a7beb0ec81d3e7efa3` |
+| **Outside buyer** pays $0.25 for a treasury report (buyer `0.0.11761721`, not a builder account) | [`0.0.9185802@1796561481.296994181`](https://hashscan.io/testnet/transaction/0.0.9185802@1796561481.296994181) |
+| Team funds the outside buyer's starting balance, 5.30 USDC (disclosed) | `0.0.11732557@1796561154.642870992`, `0.0.11732557@1796561202.833688358` |
+| Earlier builder purchases (booked as builder revenue) | `0.0.9185802@1796557874.740633144`, `0.0.9185802@1796494726.942893861` |
 | Agent pays the Risk Sentinel over x402 for each review | 6 × $0.02 |
 
 Live end-to-end check as four users (owner, finance, procurement, accountant), happy and sad paths: `node scripts/testnet-e2e.mjs` against the running app (36 checks).
