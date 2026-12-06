@@ -12,7 +12,9 @@ jobs:
       - run: npm run check
       - run: npm test                      # unit + PRD acceptance + HTTP integration
       - run: npm run contracts:test        # contract tests, exploit PoCs, fuzz invariants
+      - run: npm run test:agent            # Hedera agent: local chain + SaucerSwap/Bonzo stand-ins, x402/MPP, ZK, identity
       - run: npm run test:zk               # circuits: soundness + on-chain verifiers
       - run: npm run test:live             # chain + Paycrest sandbox + live server end to end
       - run: npx playwright-core install --with-deps chromium
       - run: npm run build:standalone && npm run test:e2e && npm run test:e2e:live
+      - run: npm run test:e2e:agent        # runs alone: it hangs when combined with the other browser suites

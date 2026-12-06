@@ -178,8 +178,49 @@ public/agent-ui.js                        the six agent workspaces
 
 Release 2 features from the earlier PRD also remain available in other accounts: fiat flows with Paycrest on/off-ramp, budgets, payroll, receivables, lending, ZK proofs and the compliance console.
 
+## Start here (judges and buyers)
+
+- **[JUDGING.md](JUDGING.md)**: what we claim, where to verify each claim, and what we do not claim.
+- **[BUY.md](BUY.md)**: buy a $0.25 report from the live agent over x402 in about 10 minutes (use your own account; it then shows as external revenue on `/api/economy`).
+- **[VIDEO_SCRIPT.md](VIDEO_SCRIPT.md)**: the 3.5 minute walkthrough, recorded by `scripts/record-final.mjs`.
+- Bring the whole demo up on Windows with one command: `powershell -ExecutionPolicy Bypass -File scripts\start-demo.ps1` (Risk Sentinel, agent, public gateway, Cloudflare tunnel).
+
+## Testnet evidence (Hedera testnet, real transactions)
+
+Vault `0x41aAc5949B90D94d68f76bbF9506933dA451B4a6` · agent `0.0.11732371` · decisions HCS topic `0.0.11747565` · economy HCS topic `0.0.11747567`. Open any hash at `https://hashscan.io/testnet/transaction/<hash>`.
+
+| What | Transaction |
+|---|---|
+| Owner approves the payee through the vault | `0x5e190284f086eccd18eed9bc6017db57a548f51c4a7be642f8fc54b3508543ac` |
+| Swap 1 USDC → WHBAR on SaucerSwap, risk committee approved | `0x1761f2affed4f048287222a0f8e73294e7e7175538be9d55d0086ca860c479f8` |
+| **Autonomous** swap of 1.13 USDC to cover a 28.58 WHBAR obligation shortfall | `0x82a2be192dfda72722f8f7837a7ca9ee646d64dbc8e3a74683ed99386668421d` |
+| **Autonomous** payment of the 50 WHBAR obligation to the approved payee | `0x166f91920edbef85ee777453c8f52825477084198331314c4cf329847c905bbf` |
+| x402 sale of a treasury report ($0.25) | receipt `0.0.9185802@1796487812.823909939` |
+| Agent pays the Risk Sentinel over x402 for each review | 6 × $0.02 |
+
+Live end-to-end check as four users (owner, finance, procurement, accountant), happy and sad paths: `node scripts/testnet-e2e.mjs` against the running app (36 checks).
+
+### Running the full demo
+```bash
+# terminal 1: the paid Risk Sentinel (a separate agent that sells risk reviews)
+SENTINEL_ACCOUNT_ID=0.0.… SENTINEL_PRIVATE_KEY=0x… node scripts/risk-sentinel-testnet.mjs
+# terminal 2: the treasury agent
+AGENT_RISK_AGENT_URL=http://127.0.0.1:3300 AGENT_STARTING_USD=6 AGENT_RESERVE_USD=2 AGENT_MIN_TICKET_USD=5 AGENT_TESTNET_PRICE_FEED=1 AGENT_CYCLE_MS=3600000 AGENT_BUILDER_ACCOUNTS=0.0.a,0.0.b npm run agent:testnet
+# optional: expose ONLY the read-only / pay-per-call surface to the internet
+AGENT_PUBLIC_PORT=8080 npm run agent:testnet     # never expose port 3000 itself: it trusts X-User-Id (demo mode)
+# an outside buyer (a different account) pays for a report over x402
+BUYER_ACCOUNT_ID=0.0.… BUYER_PRIVATE_KEY=0x… node scripts/x402-buy.mjs <service-url>
+```
+The app binds to 127.0.0.1 unless `AGENT_BIND_HOST` is set.
+
 ## Honest status
 
-- **Hedera testnet:** the runner and adapters are written against the documented interfaces: the SaucerSwap V2 testnet IDs, the Hedera JSON-RPC relay, `@hashgraph/sdk` HCS, and `@x402/hedera`. They have **not yet run against testnet from this build environment**, because outbound network access to Hedera was blocked here. The full flow runs locally with stand-ins that expose the same ABIs, and those runs are labelled SIMULATED in the UI. Run `npm run agent:testnet` to produce real HashScan evidence.
-- **Bonzo testnet:** DefiLlama shows Bonzo's TVL down about 95% this month. The agent reads market state live and will not deploy into an inactive or illiquid market.
-- **External revenue** must come from real counterparties: other teams' agents or users calling the x402 endpoint. The builder's own wallets are excluded automatically.
+- **Price feed (read this):** Hedera testnet has no working price oracle for these tokens (Bonzo's oracle reverts). With `AGENT_TESTNET_PRICE_FEED=1` the runner deploys `TestnetPriceFeed`, whose prices come from the SaucerSwap pool's own quotes. That means the vault's slippage guardrail is checked against a **derived** price, not an independent one. It still stops a swap that is worse than the pool's own quote, but it is not manipulation-resistant. On mainnet the vault must use a real oracle.
+- **Thin pool:** the testnet USDC/WHBAR pool moves about 1% per $2, so swaps are small and the 1% slippage limit is kept.
+- **Bonzo on testnet is not usable:** there is no USDC market, the oracle reverts, the WHBAR market has zero liquidity, and the pool rejects deposits from unapproved callers (`CALLER_NOT_AUTHORIZED`; we tried seeding it with `scripts/seed-bonzo-testnet.mjs` and the deposit reverted). Supply to Bonzo is therefore not demonstrated on testnet; the adapter and vault path are covered by simulation tests and are written for Bonzo's mainnet pool. What is demonstrated live: swaps, obligation payments, and the risk committee refusing an illiquid market.
+- **No external revenue yet.** The one x402 sale was to a builder account and is reported as builder revenue. Net P&L is about -$1 (gas is an estimate). Revenue must come from real counterparties.
+- **Gas** booked in the ledger is an estimate, not read from receipts.
+- **Demo mode:** the app trusts the `X-User-Id` header and holds the testnet owner key. It is for a demo machine only. Mainnet is refused.
+- **Tests:** `npm run contracts:test` runs the contract tests by explicit file list because a bare `hardhat test` fails with a chai-matchers error we did not root-cause.
+- **Legacy product:** the Paycrest fiat off-ramp (EVM) existed before this hackathon. New for Hedera: the mandate vault, the agent runtime and planner, SaucerSwap and Bonzo adapters, HCS anchoring, x402/MPP, ERC-8004 identity, the risk committee, the economy ledger, and the public gateway.
+- **MPP** is EVM-only, so those payments do not appear on HashScan. The MPP route also charges before building its report.

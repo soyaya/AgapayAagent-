@@ -438,14 +438,15 @@ export async function startServer(opts = {}) {
   });
 
   return new Promise((resolve) => {
-    server.listen(port, () => {
+    const onListen = () => {
       const actual = server.address().port;
       log(`Agapay ${mode} on http://localhost:${actual}  (store: ${store.kind}; chain: ${chain ? `${chain.network} ${chain.treasuryAddress}` : 'off'}; paycrest: ${paycrest ? 'on' : 'off'}; demo controls ${demo ? 'on' : 'off'})`);
       resolve({
         server, port: actual, runtime, get app() { return app; }, store,
         agent, close: async () => { runtime?.stop(); agent?.runtime?.stop(); await agent?.close?.(); clearInterval(sandboxTimer); clearInterval(dailyTimer); clearInterval(notifyTimer); await new Promise((r) => server.close(r)); await queue; await store.close(); },
       });
-    });
+    };
+    if (opts.host) server.listen(port, opts.host, onListen); else server.listen(port, onListen);
   });
 }
 

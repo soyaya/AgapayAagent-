@@ -197,3 +197,19 @@ describe('agent economy (§45–54, §129 agent economy tests)', () => {
     assert.equal(w.eng.priceFor('treasury-health-report').price, 375000);
   });
 });
+
+describe('operating reserve is held in USDC, not in whichever token is listed first', () => {
+  test('happy: with WHBAR listed first the reserve still comes out of USDC', () => {
+    const w = world(); const c = w.chain();
+    const reordered = { ...c, tokens: { WHBAR: c.tokens.WHBAR, USDC: c.tokens.USDC } };
+    const s = w.eng.eligibleSurplus(w.acc.id, reordered);
+    assert.ok(s.USDC.reserve > 0, 'USDC carries the reserve');
+    assert.equal(s.WHBAR.reserve, 0, 'WHBAR carries none');
+    assert.equal(s.USDC.eligible, w.eng.eligibleSurplus(w.acc.id, c).USDC.eligible, 'token order does not change the answer');
+  });
+  test('sad: with no USDC at all the reserve falls back to the first token rather than disappearing', () => {
+    const w = world(); const c = w.chain();
+    const s = w.eng.eligibleSurplus(w.acc.id, { ...c, tokens: { WHBAR: c.tokens.WHBAR } });
+    assert.ok(s.WHBAR.reserve > 0);
+  });
+});

@@ -19,7 +19,7 @@
     "test:zk": "node --test test/zk/*.test.js",
     "test:postgres": "node --test test/integration/postgres.test.js",
     "contracts:compile": "hardhat compile --config hardhat.config.cjs && node scripts/export-abi.cjs",
-    "contracts:test": "hardhat test --config hardhat.config.cjs",
+    "contracts:test": "node scripts/run-contract-tests.cjs",
     "zk:setup": "node zk/setup.mjs",
     "live:local": "node scripts/live-stack.mjs",
     "deploy": "node scripts/deploy.mjs",

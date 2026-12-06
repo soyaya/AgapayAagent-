@@ -130,9 +130,11 @@ export function installTreasuryAgent(Engine) {
       const t = this.agentTreasury(accountId); const policy = t.policy;
       const horizonEnd = this.now + policy.horizonDays * DAY;
       const out = {};
+      // The operating reserve is held in the stable asset (USDC), not in whichever token happens to be listed first.
+      const reserveSym = chain.tokens.USDC ? 'USDC' : Object.keys(chain.tokens)[0];
       for (const [sym, tok] of Object.entries(chain.tokens)) {
         const reservedObligations = this.s.obligations.filter((o) => o.accountId === accountId && o.asset === sym && o.status === 'open' && parseDate(o.dueDate) <= horizonEnd).reduce((s, o) => s + (o.amount - (o.paid || 0)), 0);
-        const reserve = units(policy.reserveUsd * (sym === Object.keys(chain.tokens)[0] ? 1 : 0), tok.decimals, tok.price || 1);
+        const reserve = units(policy.reserveUsd * (sym === reserveSym ? 1 : 0), tok.decimals, tok.price || 1);
         const pending = (t.pendingOps || []).filter((x) => x.asset === sym).reduce((s, x) => s + x.amount, 0);
         const free = Number(tok.free);
         const eligible = Math.max(0, free - reservedObligations - reserve - pending);

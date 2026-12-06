@@ -163,6 +163,7 @@ export function install(ctx) {
     const p = Object.fromEntries(f.entries()); const action = p.action;
     const params = action === 'swap' ? { from: p.token, to: p.to, amountIn: p.amount, ...(p.slip ? { slippageBps: Math.round(Number(p.slip) * 100) } : {}) } : { token: p.token, amount: p.amount };
     const d = await busy('Agent evaluating', () => api('POST', '/api/agent/request', { accountId: S.accountId, action, params, force: !!p.force, text: `${action} ${p.amount} ${p.token}${action === 'swap' ? ` → ${p.to}` : ''}` }));
+    if (d && d.busy) { toast('The agent is in the middle of a review. Try again in a few seconds.', 'bad'); return; }
     if (d) { toast(d.outcome === 'execute' && d.execution?.status === 'confirmed' ? 'Executed and confirmed on-chain' : d.execution?.status === 'rejected_onchain' ? 'Refused on-chain by the vault contract' : d.outcome === 'reject' ? 'Rejected by the Financial Control Layer' : d.reasonSummary, d.outcome === 'execute' ? 'good' : 'bad'); openModal('agDecision', { id: d.id }); }
   };
 
@@ -188,7 +189,7 @@ export function install(ctx) {
 
   // ---------------------------------------------------------------- actions
   ACTIONS.agStatus = async (d) => { const r = await S.client.command('setAgentStatus', { accountId: S.accountId, status: d.s }); if (!r.ok) return toast(r.error.message, 'bad'); toast(d.s === 'active' ? 'Agent activated' : 'Agent paused', 'good'); await refresh(); render(); };
-  ACTIONS.agRun = () => busy('Agent reviewing treasury', async () => { const d = await api('POST', '/api/agent/run', { accountId: S.accountId }); toast(d.outcome === 'execute' ? `Executed: ${d.chosen.action}` : d.reasonSummary.slice(0, 120), d.outcome === 'execute' ? 'good' : ''); S.agentFc = null; });
+  ACTIONS.agRun = () => busy('Agent reviewing treasury', async () => { const d = await api('POST', '/api/agent/run', { accountId: S.accountId }); if (d.busy) { toast('The agent is already mid-review. Try again in a few seconds.', 'bad'); return; } toast(d.outcome === 'execute' ? `Executed: ${d.chosen.action}` : d.reasonSummary.slice(0, 120), d.outcome === 'execute' ? 'good' : ''); S.agentFc = null; });
   ACTIONS.agOwner = (d) => busy(`Owner: ${d.op}`, async () => { await api('POST', '/api/agent/owner', { accountId: S.accountId, op: d.op }); toast(`${d.op} confirmed on-chain`, 'good'); });
   ACTIONS.agDecision = (d) => openModal('agDecision', { id: d.id });
   ACTIONS.agHorizon = (d) => { S.agHorizon = Number(d.h); render(); };

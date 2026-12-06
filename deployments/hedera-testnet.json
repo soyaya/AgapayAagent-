@@ -1,0 +1,12 @@
+{
+  "vault": "0x41aAc5949B90D94d68f76bbF9506933dA451B4a6",
+  "owner": "0x95DaD4622FBBB3044a03393CF595a298DA92c3B2",
+  "agent": "0x5afF6a523792156fe91Deb91032df66D9c811ce7",
+  "deployedAt": "2026-12-05T15:52:30.153Z",
+  "topicId": "0.0.11747565",
+  "economyTopicId": "0.0.11747567",
+  "identityRegistry": "0x48190acef63e2d032FB3Ac6496d626a3166Ba198",
+  "priceFeed": "0xfFf8e377231148126AFDB1aEa2b9409FF752c402",
+  "vaultOracle": "0xfFf8e377231148126AFDB1aEa2b9409FF752c402",
+  "previousVault": "0xd111fCDD26d79877fBe3Ce87aC7B46B125915EDA"
+}

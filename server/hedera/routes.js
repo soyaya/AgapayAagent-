@@ -74,11 +74,13 @@ export async function handleAgentRoutes(ctx) {
     const pr = await payments.paymentRequired(`${url.origin || ''}${p}?target=${target}`, `${svc.name} for ${target}`, svc.price);
     const sig = req.headers['payment-signature'];
     if (!sig) { res.setHeader('PAYMENT-REQUIRED', pr.header); return send(res, 402, pr.body); }
+    // Build the report BEFORE settling, so a payer is never charged for a service that cannot be delivered.
+    let report;
+    try { report = await treasuryHealthReport(firstDefi(), target); } catch (e) { throw new HttpError(502, 'UPSTREAM', `Could not read chain data; you were not charged (${e.message})`); }
     const st = await payments.settle(sig, pr.reqs);
     if (!st.ok) { res.setHeader('PAYMENT-REQUIRED', pr.header); return send(res, 402, { ...pr.body, error: st.error }); }
     let payment;
     await exclusive(async () => { const r = app.dispatchSystem('economyPaymentVerified', { serviceId: svc.id, payer: String(st.payer || 'unknown'), asset: 'USDC', amount: st.amount, usd: st.amount / 1e6, txId: st.transaction, network: st.network, request: { target } }); if (!r.ok) throw new HttpError(422, r.error.code, r.error.message); payment = r.result; await save(); });
-    const report = await treasuryHealthReport(firstDefi(), target);
     if (svc.id === 'defi-opportunity-scan') report.report = 'Agapay DeFi Opportunity Scan';
     const outputHash = digest(report);
     await exclusive(async () => { app.dispatchSystem('economyServiceDelivered', { paymentId: payment.id, outputHash }); await save(); });
@@ -138,13 +140,16 @@ export async function handleAgentRoutes(ctx) {
     return send(res, 200, { ok: true, result: d });
   }
   if (p === '/api/agent/request' && req.method === 'POST') {
-    try { eng.requireAccess(actorFor(uid), accountId, 'agent.run'); } catch (e) { throw mapErr(e); }
+    // Explicit requests bypass the app-level "paused" status and move money on-chain, so they need 'pay' (not just 'agent.run', which accountants hold).
+    try { eng.requireAccess(actorFor(uid), accountId, 'pay'); } catch (e) { throw mapErr(e); }
     const { action, force } = body; const params = { ...(body.params || {}) };
     if (!ACTIONS.includes(action)) throw new HttpError(422, 'VALIDATION', `Unknown action ${action}`);
     const acc = eng.find('accounts', accountId);
     if (force && eng.roleFor(uid, acc) !== 'owner') throw new HttpError(403, 'FORBIDDEN', 'Only the owner can submit a refused action on-chain (to prove the contract refuses it)');
-    for (const k of ['amount', 'amountIn']) if (typeof params[k] === 'string') params[k] = toUnits(params[k], params.token || params.from);
+    for (const k of ['amount', 'amountIn']) if (typeof params[k] === 'string') { try { params[k] = toUnits(params[k], params.token || params.from); } catch (e) { throw new HttpError(422, 'VALIDATION', `Invalid ${k}: ${e.message}`); } }
     if (action === 'swap') {
+      for (const k of ['from', 'to']) if (!firstDefi().tokens[params[k]]) throw new HttpError(422, 'VALIDATION', `Swap needs a known "${k}" token`);
+      if (params.amountIn === undefined) throw new HttpError(422, 'VALIDATION', 'Swap needs amountIn');
       const q = await firstDefi().quote(params.from, params.to, params.amountIn);
       if (!q) throw new HttpError(422, 'PROTOCOL_UNAVAILABLE', 'No SaucerSwap route for that pair');
       params.path = q.path; params.quoteOut = q.amountOut;

@@ -104,6 +104,7 @@ describe('ZK: on-chain verification via AgapayAttestations', { timeout: 300000 }
     const good = await zk.proveSolvency([U(1000)], U(1000));
     const cd = zk.toCalldata(good.proof);
     await (await att.proveSolvency(good.publicSignals[0], 1, cd.a, cd.b, cd.c)).wait();
+    await assert.rejects(att.connect(user).proveSolvency(good.publicSignals[0], 1, cd.a, cd.b, cd.c), /AccessControl|reverted/, 'only an attestor may publish solvency');
     const rec = await att.latestSolvency();
     assert.equal(rec.reserves, U(1000));
     // A proof made with inflated reserves fails because the contract reads the real balance.

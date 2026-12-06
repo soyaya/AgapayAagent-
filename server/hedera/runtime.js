@@ -180,7 +180,7 @@ export class AgentRuntime {
         const t = this.app.eng.agentTreasury(accountId);
         const due = Date.now() - (this.lastCycle.get(accountId) || 0) >= this.cycleMs;
         if (t.status === 'active' && due) { this.lastCycle.set(accountId, Date.now()); await this.cycle(accountId, { trigger: 'schedule' }); }
-        else await this.sync(accountId);
+        else if (!this.busy.has(accountId)) await this.sync(accountId); // never sync mid-cycle: it would book the vault's own moves as owner withdrawals
       } catch (e) { this.log(`agent tick ${accountId}: ${e.message}`); }
     }
     try { await this.anchorEconomy(); } catch (e) { this.log(`economy anchor: ${e.message}`); }

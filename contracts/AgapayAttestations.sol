@@ -61,8 +61,9 @@ contract AgapayAttestations is AccessControl {
         emit SnapshotPublished(root, uint64(block.timestamp));
     }
 
-    /// @notice Anyone can submit a solvency proof; reserves are taken from the chain, never from the caller.
-    function proveSolvency(uint256 commitmentsRoot, uint256 liabilitiesCount, uint[2] calldata a, uint[2][2] calldata b, uint[2] calldata c) external {
+    /// @notice Attestor-only: the proof binds the root to live reserves, but commitmentsRoot and liabilitiesCount are caller-supplied,
+    ///         so anyone could otherwise overwrite latestSolvency with a valid proof over arbitrary commitments.
+    function proveSolvency(uint256 commitmentsRoot, uint256 liabilitiesCount, uint[2] calldata a, uint[2][2] calldata b, uint[2] calldata c) external onlyRole(ATTESTOR_ROLE) {
         uint256 reserves = treasury.token().balanceOf(address(treasury));
         if (commitmentsRoot >= SNARK_FIELD) revert NotCanonical();
         if (!solvencyVerifier.verifyProof(a, b, c, [commitmentsRoot, reserves])) revert InvalidProof();

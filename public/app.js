@@ -43,7 +43,7 @@ async function boot() {
     S.live = live.install(liveContext());
     if (!(await S.live.ensureSession())) return;
     await S.live.afterLogin();
-    setInterval(async () => { if (S.modal || document.visibilityState !== 'visible' || !S.v) return; try { await refresh(); render(); } catch { /* transient */ } }, 5000);
+    setInterval(async () => { if (S.modal || document.visibilityState !== 'visible' || !S.v) return; try { await refresh(); if (S.modal) await refresh(); /* a modal opened mid-refresh: the first result may predate it */ render(); } catch { /* transient */ } }, 5000);
     return;
   }
   S.client = standalone ? localClient() : remoteClient();
@@ -62,9 +62,14 @@ async function switchUser(uid, preferAcc) {
   S.accountId = accs.find((a) => a.id === preferAcc)?.id || accs.find((a) => a.ownerType === 'org')?.id || accs[0]?.id;
   await refresh();
 }
+let refreshSeq = 0;
 async function refresh() {
-  S.me = await S.client.me();
-  S.v = S.accountId ? await S.client.view(S.accountId) : null;
+  const seq = ++refreshSeq;
+  const me = await S.client.me();
+  const v = S.accountId ? await S.client.view(S.accountId) : null;
+  // An older request can finish after a newer one (the 5s poll vs. a user action). Never let stale data overwrite fresh data.
+  if (seq !== refreshSeq) return;
+  S.me = me; S.v = v;
   try { localStorage.setItem('agapay-ui', JSON.stringify({ user: S.me.user.id, account: S.accountId })); } catch { /* ignore */ }
 }
 async function cmd(command, payload, okMsg) {
