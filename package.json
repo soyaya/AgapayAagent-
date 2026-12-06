@@ -29,7 +29,9 @@
     "agent:local": "node scripts/agent-stack.mjs",
     "agent:testnet": "node scripts/agent-testnet.mjs",
     "test:e2e:agent": "node --test --test-concurrency=1 test/e2e/agent-ui.e2e.test.js",
-    "test:agent": "node --test test/agent/*.test.js"
+    "test:agent": "node --test test/agent/*.test.js",
+    "live:sandbox": "node scripts/live-sandbox.mjs",
+    "test:e2e:users": "node --test --test-concurrency=1 test/e2e/sandbox-users.e2e.test.js"
   },
   "engines": {
     "node": ">=20"

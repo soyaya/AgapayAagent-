@@ -40,6 +40,8 @@ export function createApp(state) {
       eng.runAllocation(o.accountId, o.asset, { kind: 'obligation_created', obligationId: o.id });
       return o;
     },
+    // A person writes their own budget (it starts as a proposal; approving it activates it, like an agent-proposed one).
+    createBudget: (a, p) => eng.saveBudgetProposal(a, { ...p, rationale: p.rationale || 'Created by you' }),
     proposeBudget: (a, p) => agents.proposeBudget(eng, a, p),
     updateBudget: (a, p) => eng.updateBudget(a, p),
     approveBudget: (a, p) => eng.approveBudget(a, p),

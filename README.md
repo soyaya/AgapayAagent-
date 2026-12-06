@@ -77,6 +77,14 @@ Get free testnet accounts at [portal.hedera.com](https://portal.hedera.com). **N
 | `AGENT_BUILDER_ACCOUNTS=0.0.a,0.0.b` | Your own accounts. Their payments are reported as *builder* revenue, never as external revenue. |
 | `BONZO_LENDING_POOL`, `BONZO_ORACLE`, `SAUCERSWAP_ROUTER`, `SAUCERSWAP_QUOTER` | Override protocol addresses. The SaucerSwap testnet IDs come from SaucerSwap's docs. The Bonzo testnet addresses must be verified before a live run (OD-005). The agent checks markets at runtime and refuses cleanly if a market is inactive. |
 
+## Run it for real people (sign-up, login, personal budgets)
+
+```bash
+npm install
+npm run live:sandbox        # http://localhost:3000, one private workspace per person
+```
+Anyone can create an account, sign in, add funds, create a budget (or ask the Budget Agent for one) and approve it, make vaults, record obligations and suppliers, and pay. Each person only ever sees their own accounts: another person's account id returns 403. Settlement is simulated (sandbox), so no chain, database or keys are needed; set `DATABASE_URL` to use PostgreSQL, and `AGAPAY_BIND_HOST=0.0.0.0` to accept other devices. Tests: `npm run test:e2e:users`.
+
 ## Using it
 
 - **Dashboard:** total value, available, protected, deployed and debt, each labelled with its classification (§21). Also agent status, recent decisions and alerts.

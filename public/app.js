@@ -273,12 +273,12 @@ const vaultCard = (v) => `<div class="card vault">
 
 PAGES.budgets = () => {
   const bs = [...S.v.budgets].reverse();
-  return `${header('Budgets & allocation', 'The Budget Agent proposes and you approve. Incoming money is allocated by priority: due obligations, upcoming obligations, budget commitments, vault targets, operating liquidity, then surplus.',
-    `${can('budget.manage') ? '<button class="btn" data-act="runAlloc">Run allocation now</button><button class="btn primary" data-act="propose">✦ Ask Budget Agent to propose</button>' : ''}`)}
+  return `${header('Budgets & allocation', 'Create your own budget, or ask the Budget Agent to propose one, then approve it. Incoming money is allocated by priority: due obligations, upcoming obligations, budget commitments, vault targets, operating liquidity, then surplus.',
+    `${can('budget.manage') ? '<button class="btn" data-act="runAlloc">Run allocation now</button><button class="btn primary" data-act="modal" data-m="newBudget">+ New budget</button><button class="btn" data-act="propose">✦ Ask Budget Agent to propose</button>' : ''}`)}
   <div class="grid g-main"><div class="grid" style="align-content:start">${bs.map((b) => `<div class="card"><div class="card-h"><div class="grow"><h2>${esc(b.name)}</h2><div class="muted small">${fm(b.amount, b.asset)} · proposed by ${esc(userName(b.proposedBy))}${b.approvedBy ? ` · approved by ${esc(userName(b.approvedBy))}` : ''}</div></div>${pill(b.status)}${b.status === 'proposed' && can('approve') ? `<button class="btn sm primary" data-act="approveBudget" data-id="${b.id}">Approve</button>` : ''}</div>
     ${b.rationale ? `<div class="callout" style="margin-bottom:12px">✦ ${esc(b.rationale)}</div>` : ''}
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Category</th><th>Kind</th><th class="r">Priority</th><th class="r">Planned</th><th class="r">Spent</th><th class="r">Remaining</th></tr></thead><tbody>
-    ${b.variance.map((c) => `<tr><td style="font-weight:600">${esc(c.name)}</td><td><span class="pill">${esc(c.kind)}</span></td><td class="r">${c.priority}</td><td class="r">${fm(c.planned, b.asset)}</td><td class="r">${fm(c.spent, b.asset)}</td><td class="r" style="${c.overspent ? 'color:var(--bad)' : ''}">${fm(c.remaining, b.asset)}</td></tr>`).join('')}</tbody></table></div></div>`).join('') || '<div class="card empty">No budgets yet. Ask the Budget Agent for a proposal.</div>'}</div>
+    ${b.variance.map((c) => `<tr><td style="font-weight:600">${esc(c.name)}</td><td><span class="pill">${esc(c.kind)}</span></td><td class="r">${c.priority}</td><td class="r">${fm(c.planned, b.asset)}</td><td class="r">${fm(c.spent, b.asset)}</td><td class="r" style="${c.overspent ? 'color:var(--bad)' : ''}">${fm(c.remaining, b.asset)}</td></tr>`).join('')}</tbody></table></div></div>`).join('') || '<div class="card empty">No budgets yet. Create one with + New budget.</div>'}</div>
   <div class="grid" style="align-content:start"><div class="card"><div class="card-h"><h2 class="grow">Active allocations</h2><span class="muted small">reserved, not moved</span></div>
     <div class="list">${S.v.allocations.filter((a) => a.status === 'active' && a.amount - a.consumed > 0).map((a) => `<div class="li"><span class="pill ${a.kind === 'obligation' ? 'warn' : 'info'}">${esc(a.kind)}</span><div class="grow"><div class="t">${esc(a.label)}</div></div><b class="num">${fm(a.amount - a.consumed, a.asset)}</b>${can('budget.manage') ? `<button class="btn sm ghost" title="Release this allocation back to free funds" data-act="release" data-id="${a.id}">✕</button>` : ''}</div>`).join('') || '<div class="empty">None</div>'}</div></div>
     <div class="card"><div class="card-h"><h2 class="grow">Allocation history</h2></div>${S.v.allocationRuns.slice(0, 4).map((r) => `<div style="margin-bottom:14px"><div class="small" style="font-weight:600">${fmtTime(r.at)} · ${esc(r.asset)}</div>${allocRun(r)}</div>`).join('') || '<div class="empty">No runs</div>'}</div></div></div>`;
@@ -450,6 +450,11 @@ const MODALS = {
     <div class="row"><label class="field"><span>Name</span><input name="name" value="${esc(v.name)}"></label><label class="field"><span>Purpose</span><input name="purpose" value="${esc(v.purpose)}"></label></div>
     <div class="row"><label class="field"><span>Target</span><input name="target" value="${fromUnits(v.target, v.asset)}" ${v.immutable ? 'disabled' : ''}></label><label class="field"><span>Target date</span><input type="date" name="targetDate" value="${v.targetDate}" ${v.immutable ? 'disabled' : ''}></label>
     <label class="field"><span>Unlock</span><select name="unlock" ${v.immutable ? 'disabled' : ''}>${['date', 'amount', 'both'].map((u) => opt(u, u, u === v.unlock)).join('')}</select></label></div></form>`, submit: 'Save' }; },
+  newBudget: () => { const end = new Date(Date.parse(S.v.today) + 30 * 864e5).toISOString().slice(0, 10); const row = (i) => `<div class="row"><label class="field"><span>${i === 0 ? 'Category' : ''}</span><input name="c${i}name" placeholder="${['e.g. Rent', 'e.g. Stock', 'e.g. Savings'][i] || 'Optional'}" ${i === 0 ? 'required' : ''}></label><label class="field"><span>${i === 0 ? 'Kind' : ''}</span><select name="c${i}kind">${['expense', 'obligation', 'savings', 'buffer'].map((k) => opt(k, k)).join('')}</select></label><label class="field"><span>${i === 0 ? 'Priority' : ''}</span><input name="c${i}prio" type="number" min="1" value="${i + 1}"></label><label class="field"><span>${i === 0 ? 'Planned amount' : ''}</span><input name="c${i}amt" inputmode="decimal" placeholder="0.00" ${i === 0 ? 'required' : ''}></label></div>`; return { title: 'Create a budget', body: `<form class="form" data-form="newBudget" id="mf">
+    <div class="row"><label class="field"><span>Name</span><input name="name" required placeholder="e.g. December plan" value="Monthly budget"></label>${assetSel()}<label class="field"><span>Total budget</span><input name="amount" required inputmode="decimal" placeholder="0.00"></label></div>
+    <div class="row"><label class="field"><span>Starts</span><input type="date" name="periodStart" value="${S.v.today}" required></label><label class="field"><span>Ends</span><input type="date" name="periodEnd" value="${end}" required></label></div>
+    <div class="section-t">Categories (priority 1 is funded first)</div>${[0, 1, 2, 3, 4].map(row).join('')}
+    <div class="help">The categories cannot add up to more than the total. After saving, press Approve on the budget to activate it.</div></form>`, submit: 'Save budget' }; },
   obligation: () => ({ title: 'Record obligation', body: `<form class="form" data-form="obligation" id="mf">
     <div class="row"><label class="field"><span>Name</span><input name="name" required placeholder="e.g. Rice supply INV-301"></label><label class="field"><span>Category</span><select name="category">${['supplier', 'rent', 'payroll', 'tax', 'utilities', 'other'].map((c) => opt(c, c)).join('')}</select></label></div>
     <div class="row">${assetSel()}<label class="field"><span>Amount</span><input name="amount" required></label><label class="field"><span>Due date</span><input type="date" name="dueDate" required value="${S.v.today}"></label></div>
@@ -492,23 +497,30 @@ function modalHtml() {
 }
 const openModal = (type, p) => { S.modal = { type, p }; render(); };
 const closeModal = () => { S.modal = null; render(); };
+// Demo servers settle on request; live/sandbox servers settle on their own timer, so just wait for it.
+const settleNow = async () => { if (S.cfg?.demo !== false) await S.client.command('processProvider', {}); };
 const units = (v, a) => toUnits(v ?? '', a); // required amounts: empty → 'Amount is required'
 const unitsOr0 = (v, a) => (String(v ?? '').trim() === '' ? 0 : toUnits(v, a)); // optional caps/limits
 
 const FORMS = {
+  async newBudget(f) {
+    const asset = f.get('asset'); const categories = [];
+    for (let i = 0; i < 5; i++) { const name = String(f.get(`c${i}name`) || '').trim(); if (!name) continue; categories.push({ name, kind: f.get(`c${i}kind`), priority: Number(f.get(`c${i}prio`)) || i + 1, planned: units(f.get(`c${i}amt`), asset) }); }
+    if (await cmd('createBudget', { accountId: S.accountId, name: f.get('name'), asset, amount: units(f.get('amount'), asset), periodStart: f.get('periodStart'), periodEnd: f.get('periodEnd'), categories }, 'Budget saved. Review it and press Approve to activate.')) { closeModal(); S.page = 'budgets'; await refresh(); render(); }
+  },
   async remember(f, form) { if (await cmd('remember', { accountId: S.accountId, category: f.get('category'), content: f.get('content') }, 'Saved to memory')) form?.reset(); },
   async memEdit(f) { if (await cmd('correctMemory', { memoryId: f.get('id'), content: f.get('content') }, 'Memory corrected')) closeModal(); },
   async deposit(f) {
     const dest = f.get('dest'); const asset = dest === 'operating' ? f.get('asset') : byId('vaults', dest).asset;
     const r = await cmd('deposit', { accountId: S.accountId, asset, amount: units(f.get('amount'), asset), channel: f.get('channel'), destination: dest === 'operating' ? { kind: 'operating' } : { kind: 'vault', id: dest } }, 'Deposit submitted. Waiting for settlement confirmation…');
-    if (r) { closeModal(); setTimeout(async () => { await S.client.command('processProvider', {}); await refresh(); render(); toast('Settlement confirmed: posted to the ledger and allocated.', 'good'); }, 1600); }
+    if (r) { closeModal(); setTimeout(async () => { await settleNow(); await refresh(); render(); toast('Settlement confirmed: posted to the ledger and allocated.', 'good'); }, S.cfg?.demo === false ? 4000 : 1600); }
   },
   async pay(f) {
     const asset = f.get('asset'); const src = f.get('source');
     S.modal.key = S.modal.key || `ui:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`; // one key per payment form
     const r = await cmd('pay', { accountId: S.accountId, recipientId: f.get('recipientId'), asset, amount: units(f.get('amount'), asset), obligationId: f.get('obligationId') || undefined, budgetRef: f.get('budgetRef') || undefined, memo: f.get('memo'), source: src === 'operating' ? { kind: 'operating' } : { kind: 'vault', id: src }, idempotencyKey: S.modal.key });
     if (r && r.status === 'rejected' && S.modal) S.modal.key = null; // a recorded rejection used the key; a corrected retry needs a fresh one
-    if (r && r.status !== 'rejected') { closeModal(); if (r.status === 'pending_settlement') { toast('Payment submitted to the provider…'); setTimeout(async () => { await S.client.command('processProvider', {}); await refresh(); render(); const t = S.v.transactions.find((x) => x.id === r.id); toast(t.status === 'settled' ? 'Payment settled ✓' : `Payment ${t.status}: ${t.failureReason || ''}`, t.status === 'settled' ? 'good' : 'bad'); }, 1600); } }
+    if (r && r.status !== 'rejected') { closeModal(); if (r.status === 'pending_settlement') { toast('Payment submitted to the provider…'); setTimeout(async () => { await settleNow(); await refresh(); render(); const t = S.v.transactions.find((x) => x.id === r.id); toast(t.status === 'settled' ? 'Payment settled ✓' : `Payment ${t.status}: ${t.failureReason || ''}`, t.status === 'settled' ? 'good' : 'bad'); }, S.cfg?.demo === false ? 4000 : 1600); } }
   },
   async transfer(f) {
     const asset = f.get('asset'); const fr = f.get('from'); const to = f.get('to');
@@ -623,7 +635,7 @@ const ACTIONS = {
     const r = await S.client.command(m.proposal.command, m.proposal.payload);
     if (!r.ok) { m.done = `✕ ${r.error.message}`; } else {
       const t = r.result; m.done = t.status === 'awaiting_approval' ? '⏸ Sent for approval: outside the agent mandate or above the threshold.' : t.status === 'rejected' ? `✕ Rejected by the control layer: ${t.failureReason}` : `✓ ${t.status.replace(/_/g, ' ')} (${t.id})`;
-      if (t.status === 'pending_settlement') setTimeout(async () => { await S.client.command('processProvider', {}); await refresh(); const f = S.v.transactions.find((x) => x.id === t.id); if (f) m.done = f.status === 'settled' ? `✓ Settled (${t.id})` : `✕ ${f.status}: ${f.failureReason}`; render(); }, 1600);
+      if (t.status === 'pending_settlement') setTimeout(async () => { await settleNow(); await refresh(); const f = S.v.transactions.find((x) => x.id === t.id); if (f) m.done = f.status === 'settled' ? `✓ Settled (${t.id})` : `✕ ${f.status}: ${f.failureReason}`; render(); }, S.cfg?.demo === false ? 4000 : 1600);
     }
     await refresh(); render();
   },

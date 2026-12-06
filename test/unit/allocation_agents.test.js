@@ -259,3 +259,17 @@ describe('Live engine: Paycrest webhook ordering race', () => {
     assert.equal(app.dispatchSystem('paycrestEvent', { event: 'payment_order.settled', data: { id: 'ord1', status: 'settled' } }).result.duplicate, true);
   });
 });
+
+describe('user-created budgets', () => {
+  test('a person can create, approve and over-plan-check their own budget (command createBudget)', () => {
+    const t = minimal({ fund: '1000' });
+    const cats = [{ name: 'Rent', kind: 'obligation', priority: 1, planned: N('400') }, { name: 'Stock', kind: 'expense', priority: 2, planned: N('300') }];
+    const b = t.d('createBudget', { accountId: t.acc.id, asset: 'NGN', name: 'Mine', periodStart: '2026-12-04', periodEnd: '2027-01-03', amount: N('1000'), categories: cats }).result;
+    assert.equal(b.status, 'proposed');
+    assert.equal(b.rationale, 'Created by you');
+    const r = t.d('approveBudget', { budgetId: b.id }).result;
+    assert.equal(r.budget.status, 'approved');
+    assert.match(t.d('createBudget', { accountId: t.acc.id, asset: 'NGN', name: 'Too big', periodStart: '2026-12-04', periodEnd: '2027-01-03', amount: N('100'), categories: cats }).error.message, /exceed/i);
+    assert.match(t.d('createBudget', { accountId: t.acc.id, asset: 'NGN', name: 'Empty', periodStart: '2026-12-04', periodEnd: '2027-01-03', amount: N('100'), categories: [] }).error.message, /at least one category/i);
+  });
+});
