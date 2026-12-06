@@ -85,14 +85,14 @@ await step('The payment is a real Hedera transaction on HashScan', 10, async () 
   if (!url) throw new Error('no receipt');
   await page.goto(url, { timeout: 45000 }); await page.waitForTimeout(3000); await page.locator('button:has-text("Reject")').first().click({ timeout: 4000 }).catch(() => {}); await page.waitForTimeout(2000);
 });
-await step('Public books: revenue, spend and net, with builder accounts excluded from external revenue', 6, async () => {
+await step('Public books: revenue, spend and net, with builder accounts excluded from external revenue', 9, async () => {
   const e = (await (await fetch(`${PUB}/api/economy`)).json()).result.summary;
   await page.goto(card('GET /api/economy (public)', `external revenue : $${e.revenue.toFixed(2)}\nbuilder revenue  : $${e.builderRevenue.toFixed(2)}  (our own accounts: not counted as external)\nexpenses         : $${e.expenses.toFixed(2)}  (risk reviews, data, network fees)\nnet              : $${e.net.toFixed(2)}\npaying customers : ${e.customers}`));
 });
 await step('Continuity: the same engine already ran our simulated NGN business (Okafor Distribution): not on-chain', 6, async () => {
   await page.goto(LOCAL); await page.waitForSelector('.stat'); await page.selectOption('[data-change=account]', { label: 'Okafor Distribution Ltd — Main' }); await page.waitForTimeout(2500);
 });
-await step('Honest close: derived testnet price feed, Bonzo gated on testnet, outside buyers so far, $0.25 per report', 8, async () => {
+await step('Honest close: derived testnet price feed, Bonzo gated on testnet, outside buyers so far, $0.25 per report', 16, async () => {
   await page.goto(card('What is real, and what is not', 'REAL on Hedera testnet: swaps, obligation payment, vault reverts, HCS anchors, x402 payments, agent-pays-agent.\nNOT claimed: external revenue (builder purchases only so far); yield from Bonzo (testnet pool is permissioned);\nan independent oracle (testnet price feed is derived from the SaucerSwap pool and disclosed).', '#d29922'));
 });
 

@@ -23,6 +23,20 @@ export async function handleAgentRoutes(ctx) {
 
   // ------------------------------------------------------------ public: economy & audit trail
   if (p === '/api/economy' && req.method === 'GET') return send(res, 200, { ok: true, result: { ...eng.economyView(), decisionTopic: hcs?.topicId || null, economyTopic: economyHcs?.topicId || null, hcsKind: hcs?.kind || null } });
+  // Sanitised, read-only snapshot for the public landing page: no members, no emails, no keys, nothing that is not already on-chain or in the public books.
+  if (p === '/api/agent/public' && req.method === 'GET') {
+    const accId = [...runtime.defi.keys()][0]; const v = accId ? eng.agentView(accId) : null;
+    if (!v) throw new HttpError(503, 'AGENT', 'Agent not ready');
+    const e = eng.economyView();
+    return send(res, 200, { ok: true, result: {
+      network: v.network, explorer: v.explorer, vault: v.vault, owner: v.owner, agent: v.agent, status: v.status,
+      mandate: v.mandate ? { version: v.mandate.version, expiresAt: v.mandate.expiresAt || null, maxSlippageBps: v.mandate.maxSlippageBps ?? null } : null,
+      metrics: v.metrics, reconciliationMatched: (v.reconciliation || []).filter((r) => r.status === 'matched').length,
+      decisions: (v.decisions || []).slice(0, 12).map((d) => ({ id: d.id, at: d.at, trigger: d.trigger, outcome: d.outcome, summary: String(d.reasonSummary || '').slice(0, 220), action: d.chosen?.action || null, execution: d.execution ? { status: d.execution.status, txHash: d.execution.txHash || null, explorer: d.execution.explorer || null, error: d.execution.error ? String(d.execution.error).slice(0, 120) : null } : null, anchor: d.anchor || null })),
+      economy: { revenue: e.summary.revenue, builderRevenue: e.summary.builderRevenue, expenses: e.summary.expenses, net: e.summary.net, customers: e.summary.customers },
+      topics: { decisions: hcs?.topicId || null, economy: economyHcs?.topicId || null },
+    } });
+  }
   if (p === '/api/hcs' && req.method === 'GET') return send(res, 200, { ok: true, result: { topicId: hcs?.topicId, kind: hcs?.kind, messages: hcs?.messages ? hcs.messages().slice(-100).reverse() : null } });
   if (p === '/api/x402/services' && req.method === 'GET') return send(res, 200, { ok: true, result: { network: payments?.network, payTo: payments?.payTo, asset: payments?.asset, services: eng.economyView().services } });
 

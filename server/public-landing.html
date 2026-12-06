@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agapay Treasury Agent</title>
+<style>
+:root{--bg:#f6f7f5;--fg:#14211b;--mut:#5b6b63;--card:#fff;--line:#dfe5e1;--acc:#0f5c45;--bad:#a4302a;--warn:#8a6100}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1512;--fg:#e8efe9;--mut:#9fb0a6;--card:#17201b;--line:#2a372f;--acc:#4fc79c;--bad:#ff8b84;--warn:#e0b04a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main{max-width:920px;margin:0 auto;padding:24px 16px 64px}h1{margin:0 0 4px;font-size:28px}h2{font-size:18px;margin:0 0 10px}
+.sub{color:var(--mut);margin:0 0 20px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:0 0 16px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}.k{color:var(--mut);font-size:13px}.v{font-size:22px;font-weight:650}
+a{color:var(--acc)}code{font:13px ui-monospace,Consolas,monospace;word-break:break-all}table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{text-align:left;padding:8px 6px;border-top:1px solid var(--line);vertical-align:top}th{border-top:0;color:var(--mut);font-weight:600}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;border:1px solid var(--line)}.ok{color:var(--acc)}.no{color:var(--bad)}.note{color:var(--warn)}
+ul{margin:6px 0 0;padding-left:20px}
+</style></head><body><main>
+<h1>Agapay Treasury Agent</h1>
+<p class="sub">An autonomous treasury agent on Hedera. It can only act through an on-chain mandate vault the owner signed. Live data, read-only, from Hedera testnet.</p>
+
+<div class="card"><h2>Live status</h2><div class="grid" id="stats"><div class="k">Loading…</div></div></div>
+
+<div class="card"><h2>Recent decisions</h2><div id="decisions">Loading…</div></div>
+
+<div class="card"><h2>Buy a report from the agent (x402, $0.25 USDC)</h2>
+<p>Any outside agent or person can buy a treasury health report. Payment is a real Hedera testnet USDC transfer; the sale appears in the public books below.</p>
+<ul>
+<li>Step-by-step guide: <a id="buyLink" href="https://github.com/soyaya/AgapayAagent-/blob/main/BUY.md">BUY.md</a></li>
+<li>Services and prices: <a href="/api/x402/services">/api/x402/services</a></li>
+<li>Agent identity (ERC-8004): <a href="/.well-known/agent-registration.json">/.well-known/agent-registration.json</a></li>
+<li>Public books: <a href="/api/economy">/api/economy</a></li>
+</ul></div>
+
+<div class="card"><h2>What is real, and what is not</h2><ul>
+<li>Real on testnet: swaps on SaucerSwap, an obligation payment, vault contract reverts of unsafe actions, HCS anchors, x402 payments, agent-pays-agent.</li>
+<li class="note">External revenue is whatever the books say above. Our own accounts are counted as builder revenue, never as external.</li>
+<li class="note">The testnet price feed is derived from the SaucerSwap pool, so it is not an independent oracle. Bonzo's testnet pool is permissioned, so lending yield is not demonstrated.</li>
+</ul>
+<p>Code, judging map and tests: <a href="https://github.com/soyaya/AgapayAagent-">github.com/soyaya/AgapayAagent-</a></p></div>
+
+<script>
+const $=(s)=>document.querySelector(s);const esc=(s)=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const usd=(n)=>'$'+Number(n||0).toFixed(2);
+fetch('/api/agent/public').then(r=>r.json()).then(({result:d})=>{
+  const ex=d.explorer;const e=d.economy;
+  $('#stats').innerHTML=[
+    ['Network',d.network],['Agent status',d.status],['Mandate',d.mandate?('v'+d.mandate.version):'—'],
+    ['Decisions / executed',d.metrics.decisions+' / '+d.metrics.executed],['Reconciliation lines matched',d.reconciliationMatched],
+    ['External revenue',usd(e.revenue)],['Builder revenue (ours)',usd(e.builderRevenue)],['Expenses',usd(e.expenses)],['Net',usd(e.net)],['Paying customers',e.customers]
+  ].map(([k,v])=>`<div><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('')+
+  `<div style="grid-column:1/-1" class="k">Vault <a href="${esc(ex)}/contract/${esc(d.vault)}"><code>${esc(d.vault)}</code></a> · decisions topic <a href="${esc(ex)}/topic/${esc(d.topics.decisions)}">${esc(d.topics.decisions)}</a> · economy topic <a href="${esc(ex)}/topic/${esc(d.topics.economy)}">${esc(d.topics.economy)}</a></div>`;
+  $('#decisions').innerHTML='<table><tr><th>When</th><th>Outcome</th><th>Why / what</th><th>Evidence</th></tr>'+d.decisions.map(x=>{
+    const tx=x.execution&&x.execution.txHash?`<a href="${esc(x.execution.explorer||ex+'/transaction/'+x.execution.txHash)}"><code>${esc(x.execution.txHash.slice(0,12))}…</code></a>`:'';
+    const st=x.execution?esc(x.execution.status):'';
+    return `<tr><td>${esc((x.at||'').slice(0,16).replace('T',' '))}</td><td><span class="pill ${x.outcome==='execute'?'ok':x.outcome==='reject'?'no':''}">${esc(x.outcome)}</span></td><td>${esc(x.summary)}</td><td>${st} ${tx}</td></tr>`}).join('')+'</table>';
+}).catch(()=>{$('#stats').textContent='Could not load live data.';$('#decisions').textContent='';});
+</script></main></body></html>

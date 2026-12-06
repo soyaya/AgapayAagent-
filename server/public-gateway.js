@@ -5,12 +5,17 @@
 // and customers need, and answers 404 to everything else. It also strips the headers and query parameters
 // that demo mode would treat as a login.
 import http from 'node:http';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const LANDING = fs.readFileSync(fileURLToPath(new URL('./public-landing.html', import.meta.url)), 'utf8');
 
 const SLUG = '[a-z0-9-]{1,64}';
 // [method, path pattern]. Anything not listed here is not forwarded.
 export const ALLOWED = [
   ['GET', /^\/\.well-known\/agent-registration\.json$/],
   ['GET', /^\/api\/agent\/identity$/],
+  ['GET', /^\/api\/agent\/public$/],
   ['GET', /^\/api\/economy$/],
   ['GET', /^\/api\/hcs$/],
   ['GET', /^\/api\/x402\/services$/],
@@ -35,6 +40,8 @@ export function startPublicGateway({ upstream, port = 0, host = '0.0.0.0', log =
     try { url = new URL(req.url, 'http://gateway.invalid'); } catch { return fail(400, 'BAD_REQUEST', 'Bad URL'); }
     // Reject encoded separators / dot segments outright: the allowlist matches the literal path only.
     if (/%2f|%5c|%2e|\.\./i.test(req.url.split('?')[0])) return fail(404, 'NOT_FOUND', 'Not found');
+    // The landing page is static and served here; it never reaches the upstream app.
+    if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(LANDING); }
     if (!isAllowed(req.method, url.pathname)) return fail(404, 'NOT_FOUND', 'Not found');
 
     for (const k of STRIP_QUERY) url.searchParams.delete(k);

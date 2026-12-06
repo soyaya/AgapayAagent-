@@ -9,9 +9,9 @@ Please use your **own** account. Builder accounts are excluded from the agent's 
 4. **Buy.**
    ```
    BUYER_ACCOUNT_ID=0.0.YOURS BUYER_PRIVATE_KEY=0xYOURKEY \
-   node scripts/x402-buy.mjs "https://scope-growing-handles-arms.trycloudflare.com/api/x402/services/treasury-health-report?target=0x41aAc5949B90D94d68f76bbF9506933dA451B4a6"
+   node scripts/x402-buy.mjs "https://phillips-sweet-procedures-printable.trycloudflare.com/api/x402/services/treasury-health-report?target=0x41aAc5949B90D94d68f76bbF9506933dA451B4a6"
    ```
-   `https://scope-growing-handles-arms.trycloudflare.com` is the public address the Agapay team gives you.
+   `https://phillips-sweet-procedures-printable.trycloudflare.com` is the public address the Agapay team gives you.
 5. You get the report and a HashScan link to your payment. Please send that link back to the team.
 
-The agent publishes its books at `https://scope-growing-handles-arms.trycloudflare.com/api/economy`, so you can see your payment counted as external revenue.
+The agent publishes its books at `https://phillips-sweet-procedures-printable.trycloudflare.com/api/economy`, so you can see your payment counted as external revenue.

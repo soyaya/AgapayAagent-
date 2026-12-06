@@ -60,10 +60,17 @@ describe('public gateway', () => {
     });
     test('owner / command / demo-buy / login routes get 404 and never reach the upstream', async () => {
       seen = [];
-      for (const [m, p] of [['POST', '/api/agent/owner'], ['POST', '/api/command'], ['POST', '/api/x402/demo-buy'], ['GET', '/api/me'], ['GET', '/'], ['POST', '/api/agent/request']]) {
+      for (const [m, p] of [['POST', '/api/agent/owner'], ['POST', '/api/command'], ['POST', '/api/x402/demo-buy'], ['GET', '/api/me'], ['POST', '/'], ['POST', '/api/agent/request']]) {
         const r = await fetch(base + p, { method: m, headers: { 'content-type': 'application/json', 'x-user-id': 'usr_0001' }, body: m === 'POST' ? '{}' : undefined });
         assert.equal(r.status, 404, `${m} ${p}`);
       }
+      assert.equal(seen.length, 0);
+    });
+    test('GET / serves the static landing page and never reaches the upstream; it has no write forms', async () => {
+      seen = [];
+      const r = await fetch(`${base}/`, { headers: { 'x-user-id': 'usr_0001' } });
+      assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), /text\/html/);
+      const html = await r.text(); assert.match(html, /Agapay Treasury Agent/); assert.doesNotMatch(html, /<form|x-user-id/i);
       assert.equal(seen.length, 0);
     });
     test('path tricks (encoded slash, dot segments, double slash) are refused', async () => {
