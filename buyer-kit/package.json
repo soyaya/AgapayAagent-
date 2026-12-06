@@ -1,0 +1,13 @@
+{
+  "name": "agapay-buyer-kit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Buy a $0.25 treasury report from the Agapay agent over x402 on Hedera testnet.",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@hashgraph/sdk": "^2.81.0",
+    "@x402/core": "^2.33.0",
+    "@x402/hedera": "^2.33.0"
+  }
+}

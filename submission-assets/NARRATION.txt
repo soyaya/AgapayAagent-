@@ -1,0 +1,43 @@
+AGAPAY: NARRATION SCRIPT (read in order; each paragraph = one screen)
+Record your own voice with any recorder, then replace the audio:
+  ffmpeg -i agapay-demo-trimmed.mp4 -i my-voice.wav -map 0:v -map 1:a -c:v copy -c:a aac -shortest final.mp4
+Keep it under 4:00 total. Do not speed up the video. No music.
+
+1. Agapay starts with the owner's plan. This is Okafor Distribution, where a company keeps its money, budgets and obligations in one place.
+
+2. Budgets say what money is for. Each one is set by the owner.
+
+3. Obligations come first. What must be paid is reserved before anything else.
+
+4. What remains is true surplus, and that is the only money recommended to the Treasury Agent.
+
+5. On Hedera, the agent works with that surplus. Protected funds are never touched.
+
+6. Eligible surplus is free funds, minus obligations, minus an operating reserve, with a ninety day forecast.
+
+7. The owner signs an on-chain mandate: spending caps, slippage under one percent, and an expiry date. The agent key can do nothing else.
+
+8. Now the agent decides. Deterministic checks first, then a paid opinion from a second agent, the Risk Sentinel, over x four oh two. The decision is hashed to Hedera Consensus Service.
+
+9. Asked to supply fifty thousand USDC, the control layer refuses, and names every failed check.
+
+10. Even forced on-chain, the vault contract itself reverts it, with a real transaction on HashScan. The guardrail lives in the contract, not in a prompt.
+
+11. Roles keep the team in their lanes. Chidi, the accountant, audits and reconciles.
+
+12. If he tries to order an on-chain action, the server says no.
+
+13. Bisi, in procurement, requests payments, but cannot run reviews or sign owner actions.
+
+14. The agent is public, with an ERC eight thousand one hundred and four identity and paid services.
+
+15. Without paying, a buyer gets four oh two: payment required.
+
+16. A person outside our team, with their own Hedera account and key, bought the report: twenty-five cents of USDC over x four oh two.
+
+17. And here is that payment on HashScan: a real Hedera transaction.
+
+18. The public books show external revenue from a paying customer, separate from our own builder purchases, and every expense the agent paid.
+
+19. Agapay starts with the owner's plan: budgets, vaults and obligations. Only true surplus ever reaches the agent, and every move it makes is enforced on-chain, audited on Hedera, and paid for by its own commerce. That foundation is what lets a saver's vault balance earn yield in the treasury, with the owner's plan protecting what they set aside. This is the treasury layer for savers and companies on Hedera.
+

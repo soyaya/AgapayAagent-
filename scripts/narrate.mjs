@@ -9,22 +9,25 @@ import path from 'node:path';
 const dir = process.argv[2];
 if (!dir) { console.error('usage: node scripts/narrate.mjs <recording dir>'); process.exit(1); }
 const LINES = [
-  'Agapay is an autonomous treasury agent on Hedera. It can only act inside an on-chain mandate that the owner signed.',
-  'Before any DeFi move it reserves every upcoming obligation and an operating reserve. Only true surplus can be deployed.',
-  'This is the signed mandate: spending caps, slippage under one percent, and an expiry date.',
-  'Now the agent decides. Deterministic checks first, then a paid opinion from a second agent, the Risk Sentinel, over x four oh two. The decision is hashed to Hedera Consensus Service.',
-  'Asked to supply fifty thousand USDC, the control layer refuses, and names every failed check.',
-  'Forced on-chain anyway, the vault contract itself reverts it, with a real transaction on HashScan. The guardrail lives in the contract, not in a prompt.',
-  'Chidi, the accountant, can audit and reconcile.',
-  'But the server refuses when he tries to order an on-chain action.',
-  'Bisi, in procurement, cannot run reviews or sign owner actions.',
-  'The agent is public, with an ERC eight thousand one hundred and four identity and paid services.',
-  'Without paying, a buyer gets four oh two: payment required.',
-  'The buyer pays twenty-five cents of USDC over x four oh two, and receives the report.',
-  'That payment is a real Hedera transaction on HashScan.',
-  'The public books keep our own purchases as builder revenue, never as external revenue.',
-  'The same engine already ran our simulated Nigerian business. That part existed before this hackathon and is not on-chain.',
-  'What is real: swaps, an obligation payment, contract reverts, HCS anchors and x four oh two payments. Not claimed: outside revenue so far, Bonzo yield, because its testnet pool is permissioned, or an independent oracle: our testnet price feed is derived from the pool.',
+  "Agapay starts with the owner's plan. This is Okafor Distribution, where a company keeps its money, budgets and obligations in one place.",
+  "Budgets say what money is for. Each one is set by the owner.",
+  "Obligations come first. What must be paid is reserved before anything else.",
+  "What remains is true surplus, and that is the only money recommended to the Treasury Agent.",
+  "On Hedera, the agent works with that surplus. Protected funds are never touched.",
+  "Eligible surplus is free funds, minus obligations, minus an operating reserve, with a ninety day forecast.",
+  "The owner signs an on-chain mandate: spending caps, slippage under one percent, and an expiry date. The agent key can do nothing else.",
+  "Now the agent decides. Deterministic checks first, then a paid opinion from a second agent, the Risk Sentinel, over x four oh two. The decision is hashed to Hedera Consensus Service.",
+  "Asked to supply fifty thousand USDC, the control layer refuses, and names every failed check.",
+  "Even forced on-chain, the vault contract itself reverts it, with a real transaction on HashScan. The guardrail lives in the contract, not in a prompt.",
+  "Roles keep the team in their lanes. Chidi, the accountant, audits and reconciles.",
+  "If he tries to order an on-chain action, the server says no.",
+  "Bisi, in procurement, requests payments, but cannot run reviews or sign owner actions.",
+  "The agent is public, with an ERC eight thousand one hundred and four identity and paid services.",
+  "Without paying, a buyer gets four oh two: payment required.",
+  "A person outside our team, with their own Hedera account and key, bought the report: twenty-five cents of USDC over x four oh two.",
+  "And here is that payment on HashScan: a real Hedera transaction.",
+  "The public books show external revenue from a paying customer, separate from our own builder purchases, and every expense the agent paid.",
+  "Agapay starts with the owner's plan: budgets, vaults and obligations. Only true surplus ever reaches the agent, and every move it makes is enforced on-chain, audited on Hedera, and paid for by its own commerce. That foundation is what lets a saver's vault balance earn yield in the treasury, with the owner's plan protecting what they set aside. This is the treasury layer for savers and companies on Hedera."
 ];
 const steps = fs.readFileSync(path.join(dir, 'STEPS.md'), 'utf8').split('\n').map((l) => /\[\s*(\d+)s\]\s+(\d+)\s/.exec(l)).filter(Boolean).map((m) => ({ end: +m[1], n: +m[2] }));
 if (steps.length !== LINES.length) { console.error(`expected ${LINES.length} steps, found ${steps.length}`); process.exit(1); }

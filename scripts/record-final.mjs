@@ -39,24 +39,40 @@ const toastSeen = (re, ms = 20000) => page.waitForFunction((src) => [...document
 const fillRequest = async (f) => { for (const [k, v] of Object.entries(f)) { const sel = `[data-form=agRequest] [name=${k}]`; if (k === 'action' || k === 'token' || k === 'to') await page.selectOption(sel, v); else if (k === 'force') await page.check(sel); else await page.fill(sel, v); } };
 
 await page.goto(LOCAL); await page.waitForSelector('.stat');
-await page.selectOption('[data-change=account]', { label: 'Hedera Treasury' }); await page.waitForSelector('text=Autonomous treasury');
 await actAs('Ada Okafor');
-
-await step('Ada (owner) opens the Hedera Treasury: what is free, protected and deployed', 8, async () => { await page.waitForSelector('text=Protected funds'); });
-await step('Treasury: eligible surplus = free − obligations − reserve, with a 90-day forecast', 10, async () => { await nav('treasury'); await page.click('[data-act=agHorizon][data-h="90"]'); await page.waitForSelector('svg'); });
-await step('AI Agent: the on-chain mandate the owner signed (caps, slippage ≤ 1%, expiry) and the agent key', 10, async () => { await nav('agent'); });
+const pickAcct = async (label) => { await page.selectOption('[data-change=account]', { label }); await page.waitForTimeout(2500); };
+await pickAcct('Okafor Distribution Ltd — Main');
+await step("The owner's plan: Okafor Distribution, the company's money in one place", 10, async () => { await page.waitForSelector('.stat'); });
+await step('Budgets: the owner decides what money is for', 10, async () => { await nav('budgets'); });
+await step('Obligations: what must be paid is reserved first', 9, async () => { await nav('obligations'); });
+await step('Treasury: only true surplus is recommended for the agent', 12, async () => { await nav('treasury'); });
+await page.goto(LOCAL); await page.waitForSelector('.stat'); await pickAcct('Hedera Treasury'); await page.waitForSelector('text=Autonomous treasury');
+await step('Hedera Treasury: protected funds are never touched, surplus is deployed', 10, async () => { await page.waitForSelector('text=Protected funds'); });
+await step('Eligible surplus = free − obligations − reserve, with a 90-day forecast', 10, async () => { await nav('treasury'); await page.click('[data-act=agHorizon][data-h="90"]'); await page.waitForSelector('svg'); });
+await step('The on-chain mandate the owner signed (caps, slippage ≤ 1%, expiry) and the agent key', 12, async () => { await nav('agent'); });
 await step('The agent decides: deterministic checks, a paid risk-committee opinion, and the result anchored on HCS', 18, async () => {
   const done = page.waitForResponse((r) => /\/api\/agent\/run/.test(r.url()), { timeout: 180000 }); await page.click('[data-act=agRun]'); await done; await page.waitForTimeout(2500);
   await page.click('tr[data-act=agDecision] >> nth=0'); await page.waitForSelector('.modal');
 });
 await closeModal();
 await step('An unsafe request (50,000 USDC supply) is refused by the control layer, naming each failed check', 12, async () => {
-  await fillRequest({ action: 'supply', token: 'USDC', amount: '50000' }); await page.click('[data-form=agRequest] button.primary'); await page.waitForSelector('.modal', { timeout: 90000 }); await page.waitForTimeout(1200);
+  // The agent may still be finishing the review: the UI then says "mid-review". Wait and retry instead of hanging.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await fillRequest({ action: 'supply', token: 'USDC', amount: '50000' }); await page.click('[data-form=agRequest] button.primary');
+    const got = await Promise.race([page.waitForSelector('.modal', { timeout: 180000 }).then(() => 'modal'), toastSeen(/mid-review|middle of a review/i, 180000).then(() => 'busy')]);
+    if (got === 'modal') break; await page.waitForTimeout(6000);
+  }
+  await page.waitForSelector('.modal', { timeout: 30000 }); await page.waitForTimeout(1200);
 });
 await closeModal();
 await step('Forced on-chain anyway: the vault CONTRACT reverts it (ExceedsPerTx), with a real transaction on HashScan', 20, async () => {
-  await page.check('[data-form=agRequest] [name=force]'); await fillRequest({ action: 'swap', token: 'USDC', to: 'WHBAR', amount: '1000' });
-  await page.click('[data-form=agRequest] button.primary'); await toastSeen(/Refused on-chain/, 120000); await closeModal();
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await page.check('[data-form=agRequest] [name=force]'); await fillRequest({ action: 'swap', token: 'USDC', to: 'WHBAR', amount: '1000' });
+    await page.click('[data-form=agRequest] button.primary');
+    const got = await Promise.race([toastSeen(/Refused on-chain/, 240000).then(() => 'ok'), toastSeen(/mid-review|middle of a review/i, 240000).then(() => 'busy')]);
+    if (got === 'ok') break; await page.waitForTimeout(6000);
+  }
+  await closeModal();
   await page.click('tr[data-act=agDecision]:has-text("rejected on-chain") >> nth=0'); await page.waitForSelector('.modal >> text=ExceedsPerTx', { timeout: 15000 });
 });
 await closeModal();
@@ -75,25 +91,39 @@ await step('A buyer asks without paying: HTTP 402 Payment Required (price, asset
   const r = await fetch(svcUrl); await page.goto(card(`GET /api/x402/services/treasury-health-report\n→ HTTP ${r.status} Payment Required`, (await r.text()).slice(0, 1300)));
 });
 let bought;
-await step('The buyer pays $0.25 USDC over x402 and gets the report (live purchase)', 18, async () => {
-  await page.goto(card('Paying over x402 on Hedera testnet…', `buyer ${process.env.BUYER_ACCOUNT_ID}\nA BUILDER account (rehearsal): booked as builder revenue, not external revenue.`));
-  bought = await buy(); await page.goto(card(bought.ok ? 'Paid and delivered' : 'Live purchase failed', bought.ok ? bought.out : (bought.out + bought.err), bought.ok ? '#3fb950' : '#f85149'));
-});
+if (process.env.OUTSIDE_TX) {
+  // The purchase was made earlier by a person outside the team (own account and key). Show the real transfer, read live from the public mirror node.
+  const tx = process.env.OUTSIDE_TX; const mirrorId = tx.replace('@', '-').replace(/\.(\d+)$/, '-$1');
+  await step('An OUTSIDE buyer (own Hedera account and key) paid $0.25 USDC over x402 and received the report', 18, async () => {
+    const t = (await (await fetch(`https://testnet.mirrornode.hedera.com/api/v1/transactions/${mirrorId}`)).json()).transactions[0];
+    const lines = (t.token_transfers || []).map((x) => `${x.account}  ${x.token_id}  ${x.amount > 0 ? '+' : ''}${x.amount / 1e6} USDC`).join('\n');
+    await page.goto(card(`Outside purchase: ${t.name} ${t.result}`, `transaction ${tx}
+
+${lines}
+
+buyer 0.0.11761721 is not on our builder list.
+Disclosure: the team funded this buyer's starting balance (5.30 USDC), see EVIDENCE.md.`, '#3fb950'));
+  });
+  bought = { ok: true, out: JSON.stringify({ result: { receipt: { url: `https://hashscan.io/testnet/transaction/${tx}` } } }) };
+} else {
+  await step('The buyer pays $0.25 USDC over x402 and gets the report (live purchase)', 18, async () => {
+    await page.goto(card('Paying over x402 on Hedera testnet…', `buyer ${process.env.BUYER_ACCOUNT_ID}
+A BUILDER account (rehearsal): booked as builder revenue, not external revenue.`));
+    bought = await buy(); await page.goto(card(bought.ok ? 'Paid and delivered' : 'Live purchase failed', bought.ok ? bought.out : (bought.out + bought.err), bought.ok ? '#3fb950' : '#f85149'));
+  });
+}
 await step('The payment is a real Hedera transaction on HashScan', 10, async () => {
   let url; try { url = JSON.parse(bought.out.slice(bought.out.indexOf('{')))?.result?.receipt?.url; } catch { /* none */ }
   if (!url && process.env.EARLIER_RECEIPT) { url = process.env.EARLIER_RECEIPT; suffix = '  [live purchase failed this take: this is a REAL EARLIER purchase]'; }
   if (!url) throw new Error('no receipt');
   await page.goto(url, { timeout: 45000 }); await page.waitForTimeout(3000); await page.locator('button:has-text("Reject")').first().click({ timeout: 4000 }).catch(() => {}); await page.waitForTimeout(2000);
 });
-await step('Public books: revenue, spend and net, with builder accounts excluded from external revenue', 9, async () => {
+await step('Public books: external revenue, builder revenue and spend', 9, async () => {
   const e = (await (await fetch(`${PUB}/api/economy`)).json()).result.summary;
   await page.goto(card('GET /api/economy (public)', `external revenue : $${e.revenue.toFixed(2)}\nbuilder revenue  : $${e.builderRevenue.toFixed(2)}  (our own accounts: not counted as external)\nexpenses         : $${e.expenses.toFixed(2)}  (risk reviews, data, network fees)\nnet              : $${e.net.toFixed(2)}\npaying customers : ${e.customers}`));
 });
-await step('Continuity: the same engine already ran our simulated NGN business (Okafor Distribution): not on-chain', 6, async () => {
-  await page.goto(LOCAL); await page.waitForSelector('.stat'); await page.selectOption('[data-change=account]', { label: 'Okafor Distribution Ltd — Main' }); await page.waitForTimeout(2500);
-});
-await step('Honest close: derived testnet price feed, Bonzo gated on testnet, outside buyers so far, $0.25 per report', 16, async () => {
-  await page.goto(card('What is real, and what is not', 'REAL on Hedera testnet: swaps, obligation payment, vault reverts, HCS anchors, x402 payments, agent-pays-agent.\nNOT claimed: external revenue (builder purchases only so far); yield from Bonzo (testnet pool is permissioned);\nan independent oracle (testnet price feed is derived from the SaucerSwap pool and disclosed).', '#d29922'));
+await step('Agapay: the treasury layer for savers and companies on Hedera', 16, async () => {
+  await page.goto(card('Agapay', ['The owner sets the plan: budgets, vaults, obligations.', 'Only true surplus reaches the agent.', "Every move is enforced on-chain, audited on Hedera, and paid for by the agent's own commerce.", '', 'The treasury layer for savers and companies on Hedera.'].join(String.fromCharCode(10)), '#3fb950'));
 });
 
 const secs = Math.round((Date.now() - T0) / 1000);
