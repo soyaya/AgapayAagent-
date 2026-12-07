@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const esbuild = process.env.ESBUILD || path.join(root, 'node_modules/.bin/esbuild');
+const winBin = path.join(root, 'node_modules/@esbuild/win32-x64/esbuild.exe'); // the .bin shim cannot be spawned directly on Windows
+const esbuild = process.env.ESBUILD || (process.platform === 'win32' && fs.existsSync(winBin) ? winBin : path.join(root, 'node_modules/.bin/esbuild'));
 const js = execFileSync(esbuild, [path.join(root, 'public/app.js'), '--bundle', '--format=iife', '--minify', '--target=es2020', '--charset=utf8'], { encoding: 'utf8', maxBuffer: 1e8 });
 const css = fs.readFileSync(path.join(root, 'public/styles.css'), 'utf8');
 const html = `<!DOCTYPE html>
