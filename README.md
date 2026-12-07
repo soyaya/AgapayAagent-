@@ -87,6 +87,8 @@ Anyone can create an account, sign in, add funds, create a budget (or ask the Bu
 
 **Every person gets a Hedera account.** At sign-up the server creates a Hedera testnet account for them (ECDSA, custodial: the key is stored encrypted and never returned by the API; the person can export it from the *Hedera account* page after re-entering their password). A 1 USDC starter balance is sent, and any USDC that arrives in that account is credited to their workspace within about 20 seconds, so it can be budgeted, saved and paid out like any other balance. Enable it by giving the server a funded testnet operator: `HEDERA_OPERATOR_ID=0.0.x HEDERA_OPERATOR_KEY=0x… npm run live:sandbox` (optional: `HEDERA_SIGNUPS_PER_DAY`, `HEDERA_SIGNUP_DRIP_USDC`). Without it the app works the same, minus the Hedera account.
 
+**Share it from a Windows machine right now:** `powershell -ExecutionPolicy Bypass -File scripts\start-live.ps1` starts the app and a public Cloudflare link (printed at the end, saved to `..\live-logs\public-url.txt`). Anyone with the link can sign up. It stays up only while that machine is on.
+
 **Host it** (so it does not depend on a laptop): `render.yaml` defines a Docker web service plus PostgreSQL. In Render choose *New > Blueprint*, pick this repository, then fill in `HEDERA_OPERATOR_ID` and `HEDERA_OPERATOR_KEY`.
 
 ## Using it
