@@ -495,6 +495,7 @@ const MODALS = {
     <div class="row"><label class="field"><span>Name</span><input name="name" required></label><label class="field"><span>Type</span><select name="kind">${['supplier', 'employee', 'customer', 'other'].map((c) => opt(c, c)).join('')}</select></label></div>
     <div class="row"><label class="field"><span>Bank</span><input name="bank" placeholder="e.g. GTBank"></label><label class="field"><span>Account number (NUBAN)</span><input name="accountNumber" placeholder="10 digits"></label></div>
     <div class="section-t">or USDC wallet</div><label class="field"><span>Arbitrum address</span><input name="address" placeholder="0x…"></label>
+    <div class="section-t">or a Hedera account</div><label class="field"><span>Hedera account id</span><input name="hedera" placeholder="0.0.123456"><span class="help">USDC is sent on Hedera from your own Hedera account.</span></label>
     <div class="callout">Recipients go through a name enquiry and sanctions screening before they can be paid.</div></form>`, submit: 'Add' }),
   mandate: (p) => { const a = S.v.agents.find((x) => x.id === p.id); const m = a.mandate || { autonomy: 1, actions: [], maxPerTxn: {}, dailyCap: {}, monthlyCap: {} }; const A = base(); return { title: `Mandate · ${a.name}`, body: `<form class="form" data-form="mandate" id="mf" data-id="${a.id}">
     <label class="field"><span>Autonomy level</span><select name="autonomy">${[1, 2, 3, 4].map((n) => opt(n, `${n} · ${AUTONOMY[n]}`, n === m.autonomy)).join('')}</select></label>
@@ -586,7 +587,8 @@ const FORMS = {
   },
   async recipient(f) {
     const addr = f.get('address');
-    const p = addr ? { network: 'arbitrum', address: addr } : { bank: f.get('bank'), accountNumber: f.get('accountNumber') };
+    const hed = String(f.get('hedera') || '').trim();
+    const p = hed ? { hederaAccountId: hed } : addr ? { network: 'arbitrum', address: addr } : { bank: f.get('bank'), accountNumber: f.get('accountNumber') };
     if (await cmd('addRecipient', { accountId: S.accountId, name: f.get('name'), kind: f.get('kind'), ...p }, (r) => r.sanctioned ? 'Recipient blocked by sanctions screening' : 'Recipient verified')) closeModal();
   },
   async mandate(f, el) {

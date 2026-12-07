@@ -9,12 +9,13 @@ import { chromium } from 'playwright-core';
 import { startServer } from '../../server/server.js';
 
 describe('E2E: sandbox users (live mode)', () => {
+  const sent = [];
   let srv; let dir; let browser; let url;
   before(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agapay-users-'));
     let n = 0; // a stand-in for the Hedera account creator, so this test needs no network
-    const provisioner = { network: 'testnet', create: async () => { n++; return { accountId: `0.0.99900${n}`, evmAddress: '0x' + String(n).repeat(40), privateKeyHex: 'ab'.repeat(32), drip: 1, createdTx: `0.0.1@1.${n}` }; } };
-    srv = await startServer({ port: 0, mode: 'live', allowEphemeralKey: true, provisioner, hederaBalance: async () => ({ usdc: 1000000 }), hederaSyncMs: 300, dataDir: dir, log: () => {} });
+    const provisioner = { network: 'testnet', create: async () => { n++; return { accountId: `0.0.99900${n}`, evmAddress: '0x' + String(n).repeat(40), privateKeyHex: 'ab'.repeat(32), drip: 1, createdTx: `0.0.1@1.${n}` }; }, transfer: async (t) => { sent.push(t); return `0.0.1@2.${sent.length}`; } };
+    srv = await startServer({ port: 0, mode: 'live', allowEphemeralKey: true, env: { AGAPAY_SANDBOX_AUTO_KYC: '1' }, provisioner, hederaBalance: async () => ({ usdc: 1000000 }), hederaSyncMs: 300, dataDir: dir, log: () => {} });
     url = `http://127.0.0.1:${srv.port}/`;
     browser = await chromium.launch();
   });
@@ -73,5 +74,22 @@ describe('E2E: sandbox users (live mode)', () => {
     const r = await b.page.evaluate(async (id) => { const x = await fetch('/api/view?account=' + id); return { status: x.status, body: await x.json() }; }, aAccount);
     assert.equal(r.status, 403); assert.equal(r.body.error.code, 'FORBIDDEN');
     await b.ctx.close();
+  });
+
+  test('paying a Hedera account sends USDC from the payer’s own custody account and settles on that transaction', async () => {
+    const H = { 'content-type': 'application/json', 'x-agapay': '1' };
+    const su = await fetch(url + 'api/auth/signup', { method: 'POST', headers: H, body: JSON.stringify({ name: 'Pay Er', email: 'payer@example.com', password: 'CorrectHorse99' }) });
+    const C = { ...H, cookie: su.headers.get('set-cookie').split(';')[0] };
+    const get = async (p) => (await (await fetch(url + p, { headers: C })).json()).result;
+    const cmd = async (command, payload) => (await (await fetch(url + 'api/command', { method: 'POST', headers: C, body: JSON.stringify({ command, payload }) })).json());
+    let acc; for (let i = 0; i < 40; i++) { const me = await get('api/me'); acc = me.accounts[0].id; const v = await get('api/view?account=' + acc); if (v.balances.find((b) => b.asset === 'USDC')?.operating === 1000000) break; await new Promise((r) => setTimeout(r, 500)); }
+    const bad = await cmd('addRecipient', { accountId: acc, name: 'Bad', kind: 'supplier', hederaAccountId: 'nope' }); assert.equal(bad.ok, false);
+    const rc = await cmd('addRecipient', { accountId: acc, name: 'Supplier', kind: 'supplier', hederaAccountId: '0.0.555' }); assert.equal(rc.ok, true);
+    const pay = await cmd('pay', { accountId: acc, recipientId: rc.result.id, asset: 'USDC', amount: 250000, memo: 'Invoice', idempotencyKey: 'pay-1' }); assert.equal(pay.ok, true);
+    let t; for (let i = 0; i < 40; i++) { t = (await get('api/view?account=' + acc)).transactions.find((x) => x.id === pay.result.id); if (t.status !== 'pending_settlement') break; await new Promise((r) => setTimeout(r, 500)); }
+    assert.equal(t.status, 'settled'); assert.match(t.providerRef, /^0\.0\.1@2\./);
+    assert.equal(sent.length, 1); assert.equal(sent[0].toId, '0.0.555'); assert.equal(sent[0].units, 250000); assert.match(sent[0].fromId, /^0\.0\.99900/);
+    assert.equal(sent[0].keyHex, 'ab'.repeat(32), 'signed with the payer’s own stored key');
+    assert.equal((await get('api/view?account=' + acc)).balances.find((b) => b.asset === 'USDC').operating, 750000);
   });
 });

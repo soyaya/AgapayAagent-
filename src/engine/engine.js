@@ -390,7 +390,7 @@ export class Engine {
     if (r.accountId !== accountId) throw new DomainError('ISOLATION', 'Recipient belongs to a different account');
     return r;
   }
-  addRecipient(actor, { accountId, name, bank, accountNumber, kind = 'supplier', network, address, institution, resolvedName, salary }) {
+  addRecipient(actor, { accountId, name, bank, accountNumber, kind = 'supplier', network, address, institution, resolvedName, salary, hederaAccountId }) {
     const acc = this.requireAccess(actor, accountId, 'recipient.manage');
     if (!['supplier', 'employee', 'customer', 'other'].includes(kind)) throw new DomainError('VALIDATION', 'Unknown recipient type');
     if (acc.settlement === 'chain' && !network) {
@@ -399,15 +399,17 @@ export class Engine {
       if (!resolvedName) throw new DomainError('VALIDATION', 'Account name could not be verified with the bank');
     }
     if (!String(name || '').trim()) throw new DomainError('VALIDATION', 'Recipient name is required');
-    if (network && network !== 'arbitrum') throw new DomainError('VALIDATION', 'Only Arbitrum is supported in this release');
-    if (network) {
+    if (hederaAccountId) {
+      if (!/^0\.0\.\d{1,12}$/.test(String(hederaAccountId).trim())) throw new DomainError('VALIDATION', 'A Hedera account id looks like 0.0.123456');
+    } else if (network && network !== 'arbitrum') throw new DomainError('VALIDATION', 'Only Arbitrum is supported in this release');
+    if (hederaAccountId) { /* paid on Hedera: no bank or EVM address needed */ } else if (network) {
       if (!/^0x[0-9a-fA-F]{40}$/.test(address || '')) throw new DomainError('VALIDATION', 'Invalid EVM address');
     } else if (!/^\d{10}$/.test(accountNumber || '')) {
       throw new DomainError('VALIDATION', 'Nigerian bank account numbers (NUBAN) have 10 digits');
     }
     const screened = screenHit(name, resolvedName, address);
     const r = {
-      id: this.id('rcp'), accountId: acc.id, name, bank, accountNumber, network, address: address ? address.toLowerCase() : address, kind, institution: institution || null, accountName: resolvedName || null,
+      id: this.id('rcp'), accountId: acc.id, name, bank, accountNumber, network: hederaAccountId ? 'hedera' : network, hederaAccountId: hederaAccountId ? String(hederaAccountId).trim() : undefined, address: address ? address.toLowerCase() : address, kind, institution: institution || null, accountName: resolvedName || null,
       verified: !screened, // simulated name enquiry
       sanctioned: screened, createdAt: iso(this.now),
     };
@@ -821,7 +823,7 @@ export class Engine {
       { gl: from.id, debit: 0, credit: txn.amount },
     ] });
     txn.settledAt = iso(this.now);
-    this.event(txn, 'settled', `confirmed by ${txn.asset === 'USDC' ? 'Arbitrum (12 confirmations)' : 'provider'}`);
+    this.event(txn, 'settled', txn.hederaTx ? `confirmed on Hedera (${txn.hederaTx})` : `confirmed by ${txn.asset === 'USDC' ? 'Arbitrum (12 confirmations)' : 'provider'}`);
     this.s.reconciliation.push({ id: this.id('rec'), accountId: acc.id, txnId: txn.id, providerRef: txn.providerRef, status: 'matched', at: iso(this.now) });
     this.afterSettle(txn);
   }

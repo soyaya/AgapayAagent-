@@ -7,7 +7,7 @@ $logs = Join-Path (Split-Path $root -Parent) 'live-logs'; New-Item -ItemType Dir
 $t = Get-Content (Join-Path (Split-Path $root -Parent) 'accounts.md') -Raw
 $k = [regex]::Matches($t, '0x[0-9a-fA-F]{64}') | ForEach-Object { $_.Value }
 $env:HEDERA_OPERATOR_ID = '0.0.11732557'; $env:HEDERA_OPERATOR_KEY = $k[1]; $env:HEDERA_NETWORK = 'testnet'
-$env:COOKIE_SECURE = '1'; $env:PORT = '3000'; $env:HEDERA_SIGNUPS_PER_DAY = '50'
+$env:COOKIE_SECURE = '1'; $env:PORT = '3000'; $env:HEDERA_SIGNUPS_PER_DAY = '50'; $env:AGAPAY_SANDBOX_AUTO_KYC = '1'  # testnet only: identity checks waived
 Start-Process node -ArgumentList 'scripts/live-sandbox.mjs' -WorkingDirectory $root -RedirectStandardOutput "$logs\app.log" -RedirectStandardError "$logs\app.err" -WindowStyle Hidden
 $cf = (Get-ChildItem 'C:\Program Files (x86)\cloudflared', 'C:\Program Files\cloudflared' -Filter cloudflared.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
 if (-not $cf) { throw 'cloudflared not installed: winget install --id Cloudflare.cloudflared' }

@@ -26,6 +26,17 @@ export class HederaProvisioner {
     }
     return { accountId, evmAddress: '0x' + key.publicKey.toEvmAddress(), privateKeyHex: key.toStringRaw(), drip, createdTx: tx.transactionId.toString() };
   }
+  /** Send USDC from a person's custody account (their own key signs and pays the fee). Returns the transaction id. */
+  async transfer({ fromId, keyHex, toId, units }) {
+    const client = this.network === 'mainnet' ? Client.forMainnet() : Client.forTestnet();
+    try {
+      client.setOperator(AccountId.fromString(fromId), PrivateKey.fromStringECDSA(String(keyHex).replace(/^0x/, '')));
+      const usdc = TokenId.fromString(this.usdcTokenId);
+      const tx = await new TransferTransaction().addTokenTransfer(usdc, AccountId.fromString(fromId), -units).addTokenTransfer(usdc, AccountId.fromString(toId), units).execute(client);
+      await tx.getReceipt(client); // throws if the network rejects it (not associated, insufficient balance, ...)
+      return tx.transactionId.toString();
+    } finally { client.close(); }
+  }
   close() { try { this.client.close(); } catch { /* ignore */ } }
 }
 

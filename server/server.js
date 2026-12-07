@@ -137,7 +137,18 @@ export async function startServer(opts = {}) {
   const runtime = chain ? new LiveRuntime({ getApp: () => app, exclusive, save, chain, paycrest, log, pollMs: Number(env.LIVE_POLL_MS || 1500) }) : null;
   if (runtime && !opts.manualRuntime) runtime.start();
   // Sandbox (live without chain): settle simulated payments automatically.
-  const sandboxTimer = live && !chain ? setInterval(() => exclusive(async () => { tick(); app.eng.processProvider(); await save(); }), 3000) : null;
+  // Payments to a recipient with a Hedera account id send real USDC from the payer's custody account; everything else settles in the sandbox.
+  const settleHederaPayouts = async () => {
+    for (const t of app.state.transactions.filter((x) => x.status === 'pending_settlement' && x.asset === 'USDC' && x.destination?.kind === 'external' && !x.hederaTx)) {
+      const r = app.state.recipients.find((x) => x.id === t.destination.id); if (!r?.hederaAccountId) continue;
+      const acc = app.state.accounts.find((a) => a.id === t.accountId); const u = acc?.ownerType === 'user' ? app.state.users.find((x) => x.id === acc.ownerId) : null;
+      if (!provisioner?.transfer || u?.hedera?.status !== 'ready') { app.eng.failTxn(t, 'Paying a Hedera account is available from a personal account with a Hedera account of its own', false); continue; }
+      t.hederaTx = 'sending';
+      try { const id = await provisioner.transfer({ fromId: u.hedera.accountId, keyHex: decryptField(encKey, u.hedera.keyEnc), toId: r.hederaAccountId, units: t.amount }); t.hederaTx = id; t.providerRef = id; t.memo = `${t.memo || 'Payment'} · on Hedera: ${id}`; }
+      catch (e) { app.eng.failTxn(t, `The Hedera transfer failed: ${String(e.message || e).slice(0, 140)}. Nothing was sent.`, false); }
+    }
+  };
+  const sandboxTimer = live && !chain ? setInterval(() => exclusive(async () => { tick(); await settleHederaPayouts(); app.eng.processProvider(); await save(); }), 3000) : null;
   // Daily jobs in live mode (agents, unlock checks, schedules) once per calendar day.
   const dailyTimer = live ? setInterval(() => exclusive(async () => {
     tick();
@@ -232,6 +243,8 @@ export async function startServer(opts = {}) {
         const r = await run(async () => app.register({ name: b.name, email: b.email, passwordHash, platformAdmin: adminEmails.has(String(b.email || '').trim().toLowerCase()), settlement: chain ? 'chain' : 'simulated' }));
         signupThrottle.fail(ipOf(req));
         if (!r.ok) return fail(res, STATUS[r.error.code] || 422, r.error.code, r.error.message);
+        // Testnet sandbox only (opt-in): identity checks are waived so people can try the whole app. Never enable this with real money.
+        if (env.AGAPAY_SANDBOX_AUTO_KYC === '1' && !chain) await exclusive(async () => { const nu = app.state.users.find((x) => x.id === r.result.user.id); if (nu) { nu.kyc = 'verified'; nu.kycWaived = 'testnet sandbox'; r.result.user.kyc = 'verified'; } });
         const token = sessions.create(r.result.user.id); await exclusive(save); provisionHedera(r.result.user.id);
         return send(res, 201, { ok: true, result: { user: r.result.user } }, 'application/json', { 'Set-Cookie': sessionCookie(token, { secure: secureCookie }) });
       }

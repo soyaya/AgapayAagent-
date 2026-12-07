@@ -24,6 +24,8 @@ services:
         sync: false
       - key: HEDERA_OPERATOR_KEY         # its hex private key (testnet only)
         sync: false
+      - key: AGAPAY_SANDBOX_AUTO_KYC     # testnet only: waives identity checks so anyone can try payments. Remove for real money.
+        value: "1"
       - key: HEDERA_SIGNUPS_PER_DAY
         value: "50"
 databases:
