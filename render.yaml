@@ -1,0 +1,31 @@
+# One-click hosting on Render: a web service (the Dockerfile) plus a PostgreSQL database.
+# Dashboard: New + > Blueprint > pick this repo. Then set the two secrets marked "sync: false".
+# Every visitor can sign up, gets a private workspace and (if the operator keys are set) their own Hedera testnet account.
+services:
+  - type: web
+    name: agapay
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: AGAPAY_MODE
+        value: live
+      - key: AGAPAY_BIND_HOST
+        value: 0.0.0.0
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: AGAPAY_ENCRYPTION_KEY       # decrypts stored custody keys: generated once, never rotate it
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase: { name: agapay-db, property: connectionString }
+      - key: HEDERA_NETWORK
+        value: testnet
+      - key: HEDERA_OPERATOR_ID          # testnet account that pays for new users' accounts and sends their 1 USDC starter
+        sync: false
+      - key: HEDERA_OPERATOR_KEY         # its hex private key (testnet only)
+        sync: false
+      - key: HEDERA_SIGNUPS_PER_DAY
+        value: "50"
+databases:
+  - name: agapay-db
+    plan: basic-256mb

@@ -14,7 +14,7 @@ const SERVER_ONLY_FIELDS = ['resolvedName', 'encrypted', 'bvnLast4', 'ninLast4',
 const SYSTEM_COMMANDS = ['walletVerified', 'chainEvent', 'paycrestEvent', 'offrampOrderCreated', 'payoutSubmitted', 'outboxUpdate', 'setFxRate', 'onrampOrderCreated', 'outboxFailed',
   'registerAgentTreasury', 'mandateApplied', 'agentControlObserved', 'recordDecision', 'decisionAnchored', 'recordExecution', 'reconcileAgentTreasury', 'setAgentMarket',
   'registerAgentAccount', 'capacityAttempt', 'economyPaymentVerified', 'economyServiceDelivered', 'economyPurchaseRecorded', 'economyAnchored'];
-const publicUser = (u) => { if (!u) return u; const { passwordHash, kycSubmission, ...rest } = u; return { ...rest, kycSubmitted: !!kycSubmission }; };
+const publicUser = (u) => { if (!u) return u; const { passwordHash, kycSubmission, hedera, ...rest } = u; const h = hedera ? { status: hedera.status, network: hedera.network, accountId: hedera.accountId, evmAddress: hedera.evmAddress, starterUsdc: hedera.starterUsdc, createdTx: hedera.createdTx, note: hedera.note } : undefined; return { ...rest, ...(h ? { hedera: h } : {}), kycSubmitted: !!kycSubmission }; };
 import * as agents from './agents.js';
 import { format, toUnits, fromUnits, ASSETS, MoneyError, assertAmount } from './money.js';
 

@@ -902,12 +902,12 @@ export class Engine {
     return t;
   }
   // Deposit (Flow C) — fiat via provider, or USDC on Arbitrum. Pending until verified.
-  deposit(actor, { accountId, asset, amount, destination = { kind: 'operating' }, channel = 'bank_transfer', idempotencyKey }) {
+  deposit(actor, { accountId, asset, amount, destination = { kind: 'operating' }, channel = 'bank_transfer', idempotencyKey, memo }) {
     const dacc = this.requireAccess(actor, accountId, 'deposit');
     if (dacc.settlement === 'chain') throw new DomainError('CHAIN', 'Deposits arrive on-chain. Send USDC to your treasury account, or use "Fund with naira" (Paycrest on-ramp).');
     return this.initiateTransaction(actor, {
       accountId, type: 'deposit', asset, amount, source: { kind: 'external', dir: 'in', channel }, destination,
-      memo: `${asset === 'USDC' ? 'USDC deposit (Arbitrum)' : 'Bank deposit'}${destination.kind === 'vault' ? ' to vault' : ''}`,
+      memo: memo || `${asset === 'USDC' ? 'USDC deposit (Arbitrum)' : 'Bank deposit'}${destination.kind === 'vault' ? ' to vault' : ''}`,
       idempotencyKey,
     });
   }

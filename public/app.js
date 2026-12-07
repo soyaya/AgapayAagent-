@@ -105,7 +105,7 @@ function render() {
   <div class="shell ${S.chatOpen ? 'chat-open' : ''}">
     <aside class="side">
       <div class="logo"><div class="logo-mark">A</div><div>Agapay<small>by MihasPay</small></div></div>
-      ${(S.v.agent && S.agentNav ? S.agentNav : NAV).map(([id, ico, label]) => `<button class="nav-btn ${S.page === id ? 'active' : ''}" data-act="nav" data-id="${id}"><span class="ico">${ico}</span>${label}${id === 'approvals' && pend ? `<span class="badge">${pend}</span>` : ''}${id === 'exceptions' && exc ? `<span class="badge">${exc}</span>` : ''}</button>`).join('')}
+      ${(S.v.agent && S.agentNav ? S.agentNav : S.cfg?.mode === 'live' ? [NAV[0], ['hedera', 'ℏ', 'Hedera account'], ...NAV.slice(1)] : NAV).map(([id, ico, label]) => `<button class="nav-btn ${S.page === id ? 'active' : ''}" data-act="nav" data-id="${id}"><span class="ico">${ico}</span>${label}${id === 'approvals' && pend ? `<span class="badge">${pend}</span>` : ''}${id === 'exceptions' && exc ? `<span class="badge">${exc}</span>` : ''}</button>`).join('')}
       <div class="side-foot">Every amount has an allocation.<br>Every obligation has a deadline.<br>Every vault has a purpose.</div>
     </aside>
     <div class="main">
@@ -363,6 +363,37 @@ PAGES.exceptions = () => {
   ${S.v.audit.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Time</th><th>Actor</th><th>Command</th><th>Outcome</th><th>Detail</th></tr></thead><tbody>${S.v.audit.map((a) => `<tr><td class="small">${fmtTime(a.at)}</td><td>${esc(userName(a.actor))}</td><td class="mono">${esc(a.command)}</td><td>${pill(a.outcome === 'ok' ? 'active' : a.outcome, a.outcome)}</td><td class="small">${esc(a.detail)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">The audit log is visible to owners and accountants.</div>'}</div>`;
 };
 
+
+// ---- Hedera custody account (live mode): every person gets their own Hedera testnet account at sign-up; the platform holds the key.
+const hedExplorer = (h) => `https://hashscan.io/${h?.network || 'testnet'}`;
+const hedLoadBalance = async (h) => {
+  const cur = S.hedBal?.[h?.accountId];
+  if (!h?.accountId || cur?.loading || (cur && Date.now() - cur.at < 30000)) return; // fetch at most every 30s, never on every render
+  S.hedBal = S.hedBal || {}; S.hedBal[h.accountId] = { ...(cur || {}), loading: true, at: Date.now() };
+  try { const d = await (await fetch(`https://${h.network === 'mainnet' ? 'mainnet-public' : 'testnet'}.mirrornode.hedera.com/api/v1/accounts/${h.accountId}`)).json(); S.hedBal[h.accountId] = { hbar: d.balance.balance / 1e8, usdc: (d.balance.tokens.find((t) => t.token_id === '0.0.429274')?.balance || 0) / 1e6, at: Date.now() }; }
+  catch { S.hedBal[h.accountId] = { error: true, at: Date.now() }; }
+  if (S.page === 'hedera') render();
+};
+const hedPoll = () => { clearTimeout(S.hedTimer); S.hedTimer = setTimeout(async () => { if (S.page !== 'hedera') return; try { S.me = (await S.client.raw('GET', '/api/me')).result; } catch { /* retry next tick */ } render(); }, 4000); };
+PAGES.hedera = () => {
+  const h = S.me?.user?.hedera; const ex = hedExplorer(h);
+  let body;
+  if (!h) body = '<div class="empty">Hedera accounts are not enabled on this server.</div>';
+  else if (h.status === 'creating' || h.status === 'queued') { hedPoll(); body = `<div class="callout">${h.status === 'queued' ? esc(h.note || 'Queued') : 'Creating your Hedera account on the network… this takes a few seconds.'}</div>`; }
+  else if (h.status === 'failed') body = `<div class="callout" style="border-color:var(--bad)">We could not create your Hedera account yet${h.note ? ` (${esc(h.note)})` : ''}.</div><button class="btn primary" data-act="hedRetry">Try again</button>`;
+  else { hedLoadBalance(h); const bal = S.hedBal?.[h.accountId];
+    body = `<div class="grid g2"><div class="card"><div class="card-h"><h2 class="grow">Your custody account</h2><span class="pill good">${esc(h.network)}</span></div>
+      <div class="list"><div class="li"><div class="grow"><div class="small muted">Account ID</div><div class="t"><a href="${ex}/account/${esc(h.accountId)}" target="_blank" rel="noopener"><b>${esc(h.accountId)}</b></a></div></div></div>
+      <div class="li"><div class="grow"><div class="small muted">EVM address</div><div class="t" style="word-break:break-all">${esc(h.evmAddress)}</div></div></div>
+      <div class="li"><div class="grow"><div class="small muted">Balance</div><div class="t">${!bal || (bal.loading && bal.usdc == null) ? 'Loading…' : bal.error ? 'Unavailable right now' : `<b>${bal.usdc.toFixed(2)} USDC</b> · ${bal.hbar.toFixed(2)} HBAR`}</div></div></div></div>
+      ${h.createdTx ? `<div class="small muted" style="margin-top:10px">Created in <a href="${ex}/transaction/${esc(h.createdTx)}" target="_blank" rel="noopener">this transaction</a>${h.starterUsdc ? ` with a ${h.starterUsdc} USDC starter balance` : ''}.</div>` : ''}
+    </div><div class="card"><div class="card-h"><h2 class="grow">Custody</h2></div>
+      <p class="small">Agapay holds the key to this account for you, encrypted on the server, so you can use the app like any other money app: plan budgets, save in vaults and pay people without managing keys. You can take the key with you at any time.</p>
+      ${S.hedKey ? `<div class="callout"><div class="small muted">Private key (ECDSA, hex). Shown once, never share it.</div><div style="word-break:break-all;font-family:monospace">${esc(S.hedKey)}</div></div>` : ''}
+      <button class="btn" data-act="modal" data-m="hedExport">Export my private key</button></div></div>`; }
+  return `${header('Hedera account', 'Your own account on Hedera. Created for you when you signed up.')}${body}`;
+};
+
 PAGES.settings = () => {
   const st = S.v.account.settings; const owner = S.v.role === 'owner';
   return `${header('Settings', 'Limits, roles and verification for this financial account.')}
@@ -503,6 +534,11 @@ const units = (v, a) => toUnits(v ?? '', a); // required amounts: empty → 'Amo
 const unitsOr0 = (v, a) => (String(v ?? '').trim() === '' ? 0 : toUnits(v, a)); // optional caps/limits
 
 const FORMS = {
+  async hedExport(f) {
+    const r = await S.client.raw('POST', '/api/hedera/export-key', { password: f.get('password') });
+    if (!r.ok) return toast(r.error.message, 'bad');
+    S.hedKey = r.result.privateKeyHex; closeModal(); S.page = 'hedera'; render(); setTimeout(() => { S.hedKey = null; if (S.page === 'hedera') render(); }, 60000);
+  },
   async newBudget(f) {
     const asset = f.get('asset'); const categories = [];
     for (let i = 0; i < 5; i++) { const name = String(f.get(`c${i}name`) || '').trim(); if (!name) continue; categories.push({ name, kind: f.get(`c${i}kind`), priority: Number(f.get(`c${i}prio`)) || i + 1, planned: units(f.get(`c${i}amt`), asset) }); }
@@ -641,6 +677,8 @@ const ACTIONS = {
   },
   dismissProp: (d) => { S.chat[Number(d.i)].done = 'Cancelled'; render(); },
 };
+MODALS.hedExport = () => ({ title: 'Export your private key', body: `<form class="form" data-form="hedExport" id="mf"><div class="callout">Anyone with this key controls the account. Enter your password to continue.</div><label class="field"><span>Password</span><input name="password" type="password" required autocomplete="current-password"></label></form>`, submit: 'Show key' });
+ACTIONS.hedRetry = async () => { await S.client.raw('POST', '/api/hedera/retry'); S.me = (await S.client.raw('GET', '/api/me')).result; render(); };
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]'); if (!el) { if (S.drawer && !e.target.closest('.drawer')) { S.drawer = false; render(); } return; }
   const fn = ACTIONS[el.dataset.act]; if (fn) { if (el.tagName === 'BUTTON' || el.tagName === 'A') e.preventDefault(); fn(el.dataset, el, e); }

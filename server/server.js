@@ -22,7 +22,8 @@ import { emptyState } from '../src/engine/engine.js';
 import { format } from '../src/engine/money.js';
 import { classifyWithClaude } from './llm.js';
 import { createStore } from './store.js';
-import { hashPassword, verifyPassword, burnPasswordCheck, Sessions, Throttle, parseCookies, sessionCookie, clearCookie, encryptionKey, encryptField, WalletChallenges } from './auth.js';
+import { hashPassword, verifyPassword, burnPasswordCheck, Sessions, Throttle, parseCookies, sessionCookie, clearCookie, encryptionKey, encryptField, decryptField, WalletChallenges } from './auth.js';
+import { provisionerFromEnv } from './hedera-accounts.js';
 import { ChainClient } from './chain.js';
 import { PaycrestClient, verifyPaycrestSignature } from './providers/paycrest.js';
 import { LiveRuntime } from './live.js';
@@ -80,6 +81,54 @@ export async function startServer(opts = {}) {
   const tick = () => { if (live) app.state.clockMs = Date.now(); };
 
   const sessions = new Sessions(() => app.state);
+
+  // ---------------- a Hedera testnet account for every new user (custodial: the key is stored encrypted)
+  const provisioner = opts.provisioner ?? (live ? provisionerFromEnv(env) : null);
+  const hederaMaxPerDay = Number(env.HEDERA_SIGNUPS_PER_DAY || 50);
+  const provisionLog = [];
+  const provisionHedera = (uid) => {
+    if (!provisioner) return;
+    const since = Date.now() - 864e5; while (provisionLog.length && provisionLog[0] < since) provisionLog.shift();
+    const u = () => app.state.users.find((x) => x.id === uid);
+    if (provisionLog.length >= hederaMaxPerDay) { exclusive(async () => { if (u()) u().hedera = { status: 'queued', note: 'Daily limit reached. Try again tomorrow.' }; await save(); }); return; }
+    provisionLog.push(Date.now());
+    exclusive(async () => { if (u()) u().hedera = { status: 'creating' }; await save(); });
+    provisioner.create().then((r) => exclusive(async () => {
+      const user = u(); if (!user) return;
+      user.hedera = { status: 'ready', network: provisioner.network, accountId: r.accountId, evmAddress: r.evmAddress, keyEnc: encryptField(encKey, r.privateKeyHex), starterUsdc: r.drip, createdTx: r.createdTx, createdAt: new Date().toISOString() };
+      await save();
+    })).catch((e) => exclusive(async () => { const user = u(); if (user) user.hedera = { status: 'failed', note: String(e.message || e).slice(0, 160) }; await save(); log(`Hedera account creation failed for ${uid}: ${e.message}`); }));
+  };
+
+  // USDC that arrives in a person's Hedera custody account is credited to their personal workspace, so it can be budgeted, saved and paid out like any other balance.
+  const hederaBalance = opts.hederaBalance || (async (h) => {
+    const d = await (await fetch(`https://${h.network === 'mainnet' ? 'mainnet-public' : 'testnet'}.mirrornode.hedera.com/api/v1/accounts/${h.accountId}`, { signal: AbortSignal.timeout(10000) })).json();
+    return { usdc: Number((d.balance?.tokens || []).find((t) => t.token_id === (env.HEDERA_USDC_TOKEN || '0.0.429274'))?.balance || 0) };
+  });
+  let syncing = false;
+  const syncHederaDeposits = async () => {
+    if (syncing) return; syncing = true;
+    try {
+      for (const u of [...app.state.users]) {
+        const h = u.hedera; if (h?.status !== 'ready') continue;
+        let bal; try { bal = await hederaBalance(h); } catch { continue; }
+        const delta = bal.usdc - (h.syncedUsdc || 0);
+        if (delta === 0) continue;
+        await exclusive(async () => {
+          if (delta > 0) {
+            const acc = app.state.accounts.find((a) => a.ownerType === 'user' && a.ownerId === u.id);
+            if (!acc) return;
+            const r = app.dispatch(u.id, 'deposit', { accountId: acc.id, asset: 'USDC', amount: delta, channel: 'onchain', memo: `USDC received in your Hedera account ${h.accountId}`, idempotencyKey: `hedera:${h.accountId}:${bal.usdc}` });
+            if (!r.ok) { log(`Hedera credit for ${u.id} failed: ${r.error.message}`); return; }
+          }
+          h.syncedUsdc = bal.usdc; await save(); // a balance that went down elsewhere is simply re-based
+        });
+      }
+    } finally { syncing = false; }
+  };
+  const hederaSyncTimer = live && (provisioner || opts.hederaBalance) ? setInterval(() => { syncHederaDeposits().catch((e) => log(`Hedera sync: ${e.message}`)); }, opts.hederaSyncMs ?? Number(env.HEDERA_SYNC_MS || 20000)) : null;
+  hederaSyncTimer?.unref?.();
+
   const loginThrottle = new Throttle({ max: 5, windowMs: 15 * 60e3 });
   const signupThrottle = new Throttle({ max: 10, windowMs: 60 * 60e3 });
   const verifyThrottle = new Throttle({ max: 30, windowMs: 60 * 60e3 });
@@ -183,7 +232,7 @@ export async function startServer(opts = {}) {
         const r = await run(async () => app.register({ name: b.name, email: b.email, passwordHash, platformAdmin: adminEmails.has(String(b.email || '').trim().toLowerCase()), settlement: chain ? 'chain' : 'simulated' }));
         signupThrottle.fail(ipOf(req));
         if (!r.ok) return fail(res, STATUS[r.error.code] || 422, r.error.code, r.error.message);
-        const token = sessions.create(r.result.user.id); await exclusive(save);
+        const token = sessions.create(r.result.user.id); await exclusive(save); provisionHedera(r.result.user.id);
         return send(res, 201, { ok: true, result: { user: r.result.user } }, 'application/json', { 'Set-Cookie': sessionCookie(token, { secure: secureCookie }) });
       }
       if (url.pathname === '/api/auth/login') {
@@ -200,6 +249,23 @@ export async function startServer(opts = {}) {
         app.eng.acceptInvitations(u);
         const token = sessions.create(u.id); await exclusive(save);
         return send(res, 200, { ok: true }, 'application/json', { 'Set-Cookie': sessionCookie(token, { secure: secureCookie }) });
+      }
+      if (url.pathname === '/api/hedera/retry') {
+        requireMethod(req, 'POST'); requireCsrf(req);
+        const uid = currentUser(req, url); const u = app.state.users.find((x) => x.id === uid);
+        if (!provisioner) throw new HttpError(503, 'HEDERA', 'Hedera accounts are not enabled on this server');
+        if (u.hedera?.status === 'ready' || u.hedera?.status === 'creating') return send(res, 200, { ok: true, result: { status: u.hedera.status } });
+        provisionHedera(uid); return send(res, 202, { ok: true, result: { status: 'creating' } });
+      }
+      if (url.pathname === '/api/hedera/export-key') {
+        requireMethod(req, 'POST'); requireCsrf(req);
+        const uid = currentUser(req, url); const u = app.state.users.find((x) => x.id === uid); const b = await readBody(req);
+        const key = `${ipOf(req)}|export|${uid}`;
+        if (!loginThrottle.check(key)) throw new HttpError(429, 'RATE_LIMITED', 'Too many attempts. Wait 15 minutes and try again.');
+        if (u.hedera?.status !== 'ready') throw new HttpError(404, 'HEDERA', 'You do not have a Hedera account yet');
+        if (!verifyPassword(b.password, u.passwordHash)) { loginThrottle.fail(key); throw new HttpError(401, 'AUTH', 'Password is incorrect'); }
+        loginThrottle.reset(key);
+        return send(res, 200, { ok: true, result: { accountId: u.hedera.accountId, network: u.hedera.network, privateKeyHex: decryptField(encKey, u.hedera.keyEnc), keyType: 'ECDSA secp256k1 (hex)' } });
       }
       if (url.pathname === '/api/auth/logout') {
         requireMethod(req, 'POST'); requireCsrf(req);
@@ -443,10 +509,10 @@ export async function startServer(opts = {}) {
       log(`Agapay ${mode} on http://localhost:${actual}  (store: ${store.kind}; chain: ${chain ? `${chain.network} ${chain.treasuryAddress}` : 'off'}; paycrest: ${paycrest ? 'on' : 'off'}; demo controls ${demo ? 'on' : 'off'})`);
       resolve({
         server, port: actual, runtime, get app() { return app; }, store,
-        agent, close: async () => { runtime?.stop(); agent?.runtime?.stop(); await agent?.close?.(); clearInterval(sandboxTimer); clearInterval(dailyTimer); clearInterval(notifyTimer); await new Promise((r) => server.close(r)); await queue; await store.close(); },
+        agent, close: async () => { runtime?.stop(); agent?.runtime?.stop(); await agent?.close?.(); clearInterval(sandboxTimer); clearInterval(hederaSyncTimer); clearInterval(dailyTimer); clearInterval(notifyTimer); await new Promise((r) => server.close(r)); await queue; await store.close(); },
       });
     };
-    if (opts.host) server.listen(port, opts.host, onListen); else server.listen(port, onListen);
+    const bindHost = opts.host || env.AGAPAY_BIND_HOST; if (bindHost) server.listen(port, bindHost, onListen); else server.listen(port, onListen);
   });
 }
 

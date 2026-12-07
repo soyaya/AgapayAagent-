@@ -85,6 +85,10 @@ npm run live:sandbox        # http://localhost:3000, one private workspace per p
 ```
 Anyone can create an account, sign in, add funds, create a budget (or ask the Budget Agent for one) and approve it, make vaults, record obligations and suppliers, and pay. Each person only ever sees their own accounts: another person's account id returns 403. Settlement is simulated (sandbox), so no chain, database or keys are needed; set `DATABASE_URL` to use PostgreSQL, and `AGAPAY_BIND_HOST=0.0.0.0` to accept other devices. Tests: `npm run test:e2e:users`.
 
+**Every person gets a Hedera account.** At sign-up the server creates a Hedera testnet account for them (ECDSA, custodial: the key is stored encrypted and never returned by the API; the person can export it from the *Hedera account* page after re-entering their password). A 1 USDC starter balance is sent, and any USDC that arrives in that account is credited to their workspace within about 20 seconds, so it can be budgeted, saved and paid out like any other balance. Enable it by giving the server a funded testnet operator: `HEDERA_OPERATOR_ID=0.0.x HEDERA_OPERATOR_KEY=0x… npm run live:sandbox` (optional: `HEDERA_SIGNUPS_PER_DAY`, `HEDERA_SIGNUP_DRIP_USDC`). Without it the app works the same, minus the Hedera account.
+
+**Host it** (so it does not depend on a laptop): `render.yaml` defines a Docker web service plus PostgreSQL. In Render choose *New > Blueprint*, pick this repository, then fill in `HEDERA_OPERATOR_ID` and `HEDERA_OPERATOR_KEY`.
+
 ## Using it
 
 - **Dashboard:** total value, available, protected, deployed and debt, each labelled with its classification (§21). Also agent status, recent decisions and alerts.
